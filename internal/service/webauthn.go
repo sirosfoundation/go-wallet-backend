@@ -470,6 +470,10 @@ type FinishRegistrationRequest struct {
 	Keys        taggedbinary.TaggedBytes `json:"keys,omitempty"`
 	PrivateData taggedbinary.TaggedBytes `json:"privateData,omitempty"`
 
+	// TrustedPasskeyChainStep, when set, is the first step of the account's
+	// trusted passkey chain. It must list and be signed by the new passkey.
+	TrustedPasskeyChainStep taggedbinary.TaggedBytes `json:"trustedPasskeyChainStep,omitempty"`
+
 	// OIDCGateBinding contains optional OIDC identity binding info (set by handler)
 	// This is populated from the OIDC gate middleware result when bind_identity is true
 	OIDCGateBinding *OIDCGateBinding `json:"-"` // Do not bind from JSON
@@ -759,6 +763,13 @@ func (s *WebAuthnService) FinishRegistration(ctx context.Context, req *FinishReg
 		)
 	}
 
+	// Refuse a bad chain step before the invite is claimed or the user is created.
+	if len(req.TrustedPasskeyChainStep) > 0 {
+		if err := validateFirstChainStep(ctx, req.TrustedPasskeyChainStep, credential.ID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Create the user with the credential
 	credNickname := req.Nickname
 	if credNickname == "" {
@@ -798,6 +809,10 @@ func (s *WebAuthnService) FinishRegistration(ctx context.Context, req *FinishReg
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
+	}
+
+	if len(req.TrustedPasskeyChainStep) > 0 {
+		user.TrustedPasskeyChain = [][]byte{req.TrustedPasskeyChainStep}
 	}
 
 	if len(user.PrivateData) > 0 {

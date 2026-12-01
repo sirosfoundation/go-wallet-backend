@@ -1,3 +1,9 @@
+# syntax=docker/dockerfile:1
+
+# Local wallet-private-data source for go.work builds. Empty by default;
+# filled with: --build-context privatedata=../wallet-private-data/server
+FROM scratch AS privatedata
+
 # Build stage
 FROM golang:1.27-alpine AS builder
 
@@ -27,6 +33,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+# go.work points at ../wallet-private-data/server, i.e. /wallet-private-data/server here.
+COPY --from=privatedata . /wallet-private-data/server/
+RUN if [ -f go.work ] && [ ! -f /wallet-private-data/server/go.mod ]; then \
+        echo "go.work needs wallet-private-data: build with --build-context privatedata=../wallet-private-data/server (make docker-build does this)" >&2; \
+        exit 1; \
+    fi
 
 # Build with version information
 RUN CGO_ENABLED=0 GOOS=linux go build -tags nomsgpack \

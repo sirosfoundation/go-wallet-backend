@@ -279,6 +279,8 @@ func (h *PasskeyHandlers) RegisterFinish(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "invite_invalid"})
 		case errors.Is(err, service.ErrPrivateDataOwnership):
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": service.PrivateDataOwnershipErrorCode})
+		case errors.Is(err, service.ErrInvalidTrustedPasskeyChainStep):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_trusted_passkey_chain_step"})
 		case errors.Is(err, service.ErrTenantMismatch):
 			c.JSON(http.StatusForbidden, gin.H{"error": "tenant mismatch"})
 		default:

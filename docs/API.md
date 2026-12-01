@@ -71,10 +71,13 @@ HTTP 410 Gone. Use the WebAuthn endpoints below.
 
 Passwordless WebAuthn registration. Send `X-Token-Mode: session` (and `X-Tenant-ID` for a tenant).
 `begin` returns `{"challengeId", "createOptions": {"publicKey": {...}}}`; `finish` takes
-`{"challengeId", "credential": {...}, "displayName", "privateData"}` and, on success, creates an
+`{"challengeId", "credential": {...}, "displayName", "privateData", "trustedPasskeyChainStep"}` and, on success, creates an
 AS session (cookie) and returns `{"uuid", "displayName", "tenantId", "tenantDisplayName"}`.
 A non-empty `privateData` is subject to the ownership check described under
 [Private data ownership](#private-data-ownership); a refusal is HTTP 422 and creates no account.
+The optional `trustedPasskeyChainStep` becomes the first step of the account's trusted passkey
+chain. It must list the new passkey and carry a valid signature from it; otherwise the response is
+HTTP 400 `invalid_trusted_passkey_chain_step` and no account is created.
 
 #### Private data ownership
 

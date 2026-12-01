@@ -99,6 +99,13 @@ type User struct {
 	PrivateDataETag     string               `json:"private_data_etag,omitempty" bson:"private_data_etag,omitempty"`
 	WebauthnCredentials []WebauthnCredential `json:"webauthn_credentials,omitempty" bson:"webauthn_credentials,omitempty"`
 
+	// TrustedPasskeyChain holds the account's trusted passkey chain steps,
+	// oldest first. It is served by its own endpoint, not with the user.
+	TrustedPasskeyChain [][]byte `json:"-" bson:"trusted_passkey_chain,omitempty"`
+
+	// Session permits for the user
+	Permits map[string][]byte `json:"-" bson:"permits,omitempty"`
+
 	// Enterprise identity bindings (from OIDC gates with bind_identity=true)
 	EnterpriseIdentities []EnterpriseIdentity `json:"enterprise_identities,omitempty" bson:"enterprise_identities,omitempty"`
 
@@ -125,6 +132,18 @@ func (u *User) Clone() *User {
 	c.DisplayName = cloneStringPtr(u.DisplayName)
 	c.PrivateData = cloneBytes(u.PrivateData)
 	c.Keys = cloneBytes(u.Keys)
+	if u.TrustedPasskeyChain != nil {
+		c.TrustedPasskeyChain = make([][]byte, len(u.TrustedPasskeyChain))
+		for i, step := range u.TrustedPasskeyChain {
+			c.TrustedPasskeyChain[i] = cloneBytes(step)
+		}
+	}
+	if u.Permits != nil {
+		c.Permits = make(map[string][]byte, len(u.Permits))
+		for k, p := range u.Permits {
+			c.Permits[k] = cloneBytes(p)
+		}
+	}
 	if u.WebauthnCredentials != nil {
 		c.WebauthnCredentials = make([]WebauthnCredential, len(u.WebauthnCredentials))
 		for i := range u.WebauthnCredentials {

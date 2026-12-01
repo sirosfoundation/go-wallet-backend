@@ -20,6 +20,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/taggedbinary"
+	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
 )
 
 // Handlers aggregates all HTTP handlers
@@ -650,6 +651,122 @@ func (h *Handlers) UpdatePrivateData(c *gin.Context) {
 	}
 
 	c.Header("X-Private-Data-ETag", newEtag)
+	c.Status(204)
+}
+
+// GetTrustedPasskeyChain returns the user's chain steps.
+func (h *Handlers) GetTrustedPasskeyChain(c *gin.Context) {
+	chain := h.services.TrustedPasskeyChain
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	steps, err := chain.Steps(c.Request.Context(), userID)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.JSON(200, steps)
+}
+
+// UpdateTrustedPasskeyChain appends a step to the user's chain if it exists.
+func (h *Handlers) UpdateTrustedPasskeyChain(c *gin.Context) {
+	chain := h.services.TrustedPasskeyChain
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	steps, err := chain.Steps(c.Request.Context(), userID)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	if len(steps) == 0 {
+		c.JSON(http.StatusForbidden, "no chain for this account")
+		return
+	}
+
+	const limit = privatedata.ChainStepSizeLimit + 1
+	step, err := io.ReadAll(io.LimitReader(c.Request.Body, limit))
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	if err := chain.Append(c.Request.Context(), userID, step); err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handlers) GetPermits(c *gin.Context) {
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	permits, err := h.services.SessionPermits.AllValidPermits(c.Request.Context(), userID)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.JSON(200, permits)
+}
+
+func (h *Handlers) AddPermit(c *gin.Context) {
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	const limit = privatedata.PermitSizeLimit + 1
+	permit, err := io.ReadAll(io.LimitReader(c.Request.Body, limit))
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	err = h.services.SessionPermits.AddPermit(c.Request.Context(), userID, permit)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.Status(204)
+}
+
+func (h *Handlers) DeletePermit(c *gin.Context) {
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+	hashText := c.Param("hash")
+	hash, err := privatedata.ParsePermitHash(hashText)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	err = h.services.SessionPermits.DeletePermit(c.Request.Context(), userID, hash)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
 	c.Status(204)
 }
 

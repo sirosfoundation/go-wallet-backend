@@ -16,6 +16,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # Local wallet-private-data source used by go.work (see Dockerfile).
+      additional_contexts:
+        privatedata: ../wallet-private-data/server
     restart: always
     depends_on:
       as-key-init:
