@@ -506,6 +506,10 @@ func FetchJWKS(ctx context.Context, uri string, client *http.Client) (interface{
 	var jwks interface{}
 	lr := &io.LimitedReader{R: resp.Body, N: maxJWKSBytes + 1}
 	err = json.NewDecoder(lr).Decode(&jwks)
+	if err == nil {
+		// The decoder stops after the first value; count what follows it too.
+		_, err = io.Copy(io.Discard, lr)
+	}
 	if lr.N <= 0 {
 		return nil, fmt.Errorf("JWKS response exceeds maximum size of %d bytes", maxJWKSBytes)
 	}

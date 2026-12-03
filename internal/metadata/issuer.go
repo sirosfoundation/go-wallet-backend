@@ -122,6 +122,10 @@ const maxErrorBodyBytes = 4 << 10
 func decodeJSONBody(r io.Reader, v interface{}) error {
 	lr := &io.LimitedReader{R: r, N: maxResponseBodyBytes + 1}
 	err := json.NewDecoder(lr).Decode(v)
+	if err == nil {
+		// The decoder stops after the first value; count what follows it too.
+		_, err = io.Copy(io.Discard, lr)
+	}
 	if lr.N <= 0 {
 		return fmt.Errorf("response body exceeds maximum size of %d bytes", maxResponseBodyBytes)
 	}

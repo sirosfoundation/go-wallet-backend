@@ -119,6 +119,11 @@ func TestDecodeJSONBody_SizeLimit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
 		t.Errorf("body over the limit: err = %v, want a size error", err)
 	}
+	// Whitespace after the value counts towards the limit.
+	err = decodeJSONBody(strings.NewReader(`{"a":1}`+strings.Repeat(" ", maxResponseBodyBytes)), &v)
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+		t.Errorf("small value with trailing whitespace over the limit: err = %v, want a size error", err)
+	}
 }
 
 // Every remote metadata fetch refuses a response body over the limit.
