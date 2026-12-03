@@ -121,6 +121,12 @@ func TestTenant_TableName(t *testing.T) {
 func TestTenant_Clone(t *testing.T) {
 	// namedArray stands in for a driver's own array type (the BSON driver decodes arrays to one).
 	type namedArray []interface{}
+	// docElem and doc stand in for the BSON driver's document type, a slice of key/value structs.
+	type docElem struct {
+		Key   string
+		Value interface{}
+	}
+	type doc []docElem
 	newTenant := func() *Tenant {
 		return &Tenant{
 			ID:      "acme",
@@ -133,6 +139,7 @@ func TestTenant_Clone(t *testing.T) {
 					"email_verified": true,
 					"groups":         []interface{}{"staff", map[string]interface{}{"org": "acme"}},
 					"roles":          namedArray{"user"},
+					"address":        doc{{Key: "countries", Value: namedArray{"SE", "NO"}}},
 					"nothing":        nil,
 				},
 			},
@@ -153,6 +160,7 @@ func TestTenant_Clone(t *testing.T) {
 	groups[0] = "changed"
 	groups[1].(map[string]interface{})["org"] = "changed"
 	clone.OIDCGate.RequiredClaims["roles"].(namedArray)[0] = "changed"
+	clone.OIDCGate.RequiredClaims["address"].(doc)[0].Value.(namedArray)[0] = "changed"
 
 	if want := newTenant(); !reflect.DeepEqual(orig, want) {
 		t.Fatalf("changing the clone changed the original:\n%+v\nwant\n%+v", orig, want)

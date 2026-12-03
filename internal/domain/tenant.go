@@ -228,8 +228,9 @@ func (t *Tenant) Clone() *Tenant {
 	return &c
 }
 
-// cloneClaimValue copies the maps and slices of a decoded JSON/BSON value
-// (including named types such as the BSON driver's array type), recursively.
+// cloneClaimValue copies the maps, slices and structs of a decoded JSON/BSON
+// value (including named types such as the BSON driver's array and document
+// types), recursively.
 // Other values are returned as they are.
 func cloneClaimValue(v reflect.Value) reflect.Value {
 	switch v.Kind() {
@@ -256,6 +257,16 @@ func cloneClaimValue(v reflect.Value) reflect.Value {
 		c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
 		for i := range v.Len() {
 			c.Index(i).Set(cloneClaimValue(v.Index(i)))
+		}
+		return c
+	case reflect.Struct:
+		// A BSON document decodes to a slice of key/value structs.
+		c := reflect.New(v.Type()).Elem()
+		c.Set(v)
+		for i := range c.NumField() {
+			if f := c.Field(i); f.CanSet() {
+				f.Set(cloneClaimValue(v.Field(i)))
+			}
 		}
 		return c
 	}

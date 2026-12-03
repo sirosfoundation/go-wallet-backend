@@ -315,3 +315,65 @@ func TestTenantHeaderMiddleware_CachedTenantLookup(t *testing.T) {
 		t.Fatalf("tenant lookups = %d, want 1", got)
 	}
 }
+
+// A lookup that started before a newer one and finishes after it leaves the
+// newer result in the cache.
+func TestCachedTenantLookup_OlderLookupFinishingLastIsDropped(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var n atomic.Int64
+	next := &countingTenantLookup{lookup: func(id domain.TenantID) (*domain.Tenant, error) {
+		if n.Add(1) == 1 {
+			// The first lookup read the tenant while it was enabled.
+			close(entered)
+			<-release
+			return &domain.Tenant{ID: id, Enabled: true}, nil
+		}
+		return &domain.Tenant{ID: id, Enabled: false}, nil
+	}}
+	cache, clock := newTestTenantCache(next)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = cache.GetByID(context.Background(), "acme")
+	}()
+	<-entered
+
+	clock.Advance(time.Second)
+	if got, err := cache.GetByID(context.Background(), "acme"); err != nil || got.Enabled {
+		t.Fatalf("second lookup = %+v, %v; want the disabled tenant", got, err)
+	}
+
+	close(release)
+	<-done
+
+	got, err := cache.GetByID(context.Background(), "acme")
+	if err != nil || got.Enabled {
+		t.Errorf("cached tenant = %+v, %v; want the newer, disabled tenant", got, err)
+	}
+	if calls := next.calls.Load(); calls != 2 {
+		t.Errorf("lookups = %d, want 2", calls)
+	}
+}
+
+// A result is served for tenantCacheTTL from the start of its lookup.
+func TestCachedTenantLookup_TTLCountsFromLookupStart(t *testing.T) {
+	var clock *fakeClock
+	next := &countingTenantLookup{}
+	next.lookup = func(id domain.TenantID) (*domain.Tenant, error) {
+		if next.calls.Load() == 1 {
+			clock.Advance(2 * time.Second) // the first lookup takes two seconds
+		}
+		return &domain.Tenant{ID: id, Enabled: true}, nil
+	}
+	var cache *CachedTenantLookup
+	cache, clock = newTestTenantCache(next)
+
+	_, _ = cache.GetByID(context.Background(), "acme")
+	clock.Advance(tenantCacheTTL - 2*time.Second)
+	_, _ = cache.GetByID(context.Background(), "acme")
+	if calls := next.calls.Load(); calls != 2 {
+		t.Errorf("lookups = %d, want 2: the entry expires %s after its lookup started", calls, tenantCacheTTL)
+	}
+}

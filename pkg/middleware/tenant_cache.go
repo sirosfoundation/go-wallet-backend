@@ -53,21 +53,33 @@ func (c *CachedTenantLookup) GetByID(ctx context.Context, id domain.TenantID) (*
 		return e.tenant.Clone(), nil
 	}
 
+	// The entry expires tenantCacheTTL after the lookup started, so a slow
+	// lookup does not extend how long its result is served.
+	start := c.now()
 	tenant, err := c.next.GetByID(ctx, id)
 	if err != nil || tenant == nil {
 		return tenant, err
 	}
-	c.store(id, tenant.Clone())
+	c.store(id, tenant.Clone(), start.Add(tenantCacheTTL))
 	return tenant.Clone(), nil
 }
 
-// store caches tenant under id. At capacity it drops the expired entries and,
-// when the cache is still full, leaves a new id uncached.
-func (c *CachedTenantLookup) store(id domain.TenantID, tenant *domain.Tenant) {
+// store caches tenant under id until expires. The result of a lookup that
+// started earlier than the cached one is dropped, as is an expired result. At
+// capacity it drops the expired entries and, when the cache is still full,
+// leaves a new id uncached.
+func (c *CachedTenantLookup) store(id domain.TenantID, tenant *domain.Tenant, expires time.Time) {
 	now := c.now()
+	if !now.Before(expires) {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.entries[id]; !ok && len(c.entries) >= tenantCacheMaxEntries {
+	if cur, ok := c.entries[id]; ok {
+		if !cur.expires.Before(expires) {
+			return
+		}
+	} else if len(c.entries) >= tenantCacheMaxEntries {
 		for k, e := range c.entries {
 			if !now.Before(e.expires) {
 				delete(c.entries, k)
@@ -77,5 +89,5 @@ func (c *CachedTenantLookup) store(id domain.TenantID, tenant *domain.Tenant) {
 			return
 		}
 	}
-	c.entries[id] = cachedTenant{tenant: tenant, expires: now.Add(tenantCacheTTL)}
+	c.entries[id] = cachedTenant{tenant: tenant, expires: expires}
 }
