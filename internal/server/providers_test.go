@@ -1583,7 +1583,7 @@ func TestBackendProvider_Close_ClosesBothSignerPools(t *testing.T) {
 func TestSessionAuthMiddleware_NoValidatorFailsClosed(t *testing.T) {
 	reached := false
 	r := gin.New()
-	r.Use(sessionAuthMiddleware(nil, newTestMemoryBackend(t), nil, zap.NewNop()))
+	r.Use(sessionAuthMiddleware(nil, nil, newTestMemoryBackend(t), nil, zap.NewNop()))
 	r.GET("/x", func(c *gin.Context) { reached = true; c.Status(200) })
 
 	for _, authz := range []string{"", "Bearer anything"} {

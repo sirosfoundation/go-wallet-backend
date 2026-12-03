@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -114,6 +115,54 @@ func TestTenant_TableName(t *testing.T) {
 	tenant := Tenant{}
 	if got := tenant.TableName(); got != "tenants" {
 		t.Errorf("Tenant.TableName() = %v, want %v", got, "tenants")
+	}
+}
+
+func TestTenant_Clone(t *testing.T) {
+	// namedArray stands in for a driver's own array type (the BSON driver decodes arrays to one).
+	type namedArray []interface{}
+	newTenant := func() *Tenant {
+		return &Tenant{
+			ID:      "acme",
+			Enabled: true,
+			OIDCGate: OIDCGateConfig{
+				Mode:           OIDCGateModeBoth,
+				RegistrationOP: &OIDCProviderConfig{Issuer: "https://reg.example"},
+				LoginOP:        &OIDCProviderConfig{Issuer: "https://login.example"},
+				RequiredClaims: map[string]interface{}{
+					"email_verified": true,
+					"groups":         []interface{}{"staff", map[string]interface{}{"org": "acme"}},
+					"roles":          namedArray{"user"},
+					"nothing":        nil,
+				},
+			},
+		}
+	}
+
+	orig := newTenant()
+	clone := orig.Clone()
+	if !reflect.DeepEqual(orig, clone) {
+		t.Fatalf("clone differs from original:\n%+v\n%+v", orig, clone)
+	}
+
+	clone.Enabled = false
+	clone.OIDCGate.RegistrationOP.Issuer = "changed"
+	clone.OIDCGate.LoginOP.Issuer = "changed"
+	clone.OIDCGate.RequiredClaims["added"] = 1
+	groups := clone.OIDCGate.RequiredClaims["groups"].([]interface{})
+	groups[0] = "changed"
+	groups[1].(map[string]interface{})["org"] = "changed"
+	clone.OIDCGate.RequiredClaims["roles"].(namedArray)[0] = "changed"
+
+	if want := newTenant(); !reflect.DeepEqual(orig, want) {
+		t.Fatalf("changing the clone changed the original:\n%+v\nwant\n%+v", orig, want)
+	}
+
+	if (*Tenant)(nil).Clone() != nil {
+		t.Error("Clone of nil tenant is not nil")
+	}
+	if c := (&Tenant{ID: "plain"}).Clone(); c.OIDCGate.RequiredClaims != nil || c.OIDCGate.LoginOP != nil {
+		t.Errorf("Clone added gate configuration: %+v", c.OIDCGate)
 	}
 }
 

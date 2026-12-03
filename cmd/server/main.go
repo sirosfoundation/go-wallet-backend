@@ -280,7 +280,7 @@ func main() {
 		// Co-located with the backend: share its tenant store and token
 		// blacklist so revocation and tenant checks apply to the registry too.
 		if backendProvider != nil {
-			provider.SetTenantLookup(backendProvider.Store().Tenants())
+			provider.SetTenantLookup(backendProvider.TenantLookup())
 			provider.SetTokenBlacklist(backendProvider.Services().TokenBlacklist)
 		} else if sharedBlacklist != nil {
 			provider.SetTokenBlacklist(sharedBlacklist)
