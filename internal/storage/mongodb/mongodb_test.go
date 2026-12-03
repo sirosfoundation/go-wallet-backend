@@ -1307,3 +1307,34 @@ func TestModifyBackoffBounds(t *testing.T) {
 		}
 	}
 }
+
+// TestUserStore_LookupByIDUsesIDIndex asserts that a lookup by user ID is
+// served by the _id index instead of scanning the collection.
+func TestUserStore_LookupByIDUsesIDIndex(t *testing.T) {
+	store := skipIfNoMongo(t)
+	ctx := context.Background()
+
+	var target domain.UserID
+	for i := 0; i < 50; i++ {
+		u := &domain.User{UUID: domain.NewUserID(), DID: fmt.Sprintf("did:key:plan-%d", i)}
+		require.NoError(t, store.Users().Create(ctx, u))
+		target = u.UUID
+	}
+
+	var plan struct {
+		ExecutionStats struct {
+			NReturned         int64 `bson:"nReturned"`
+			TotalDocsExamined int64 `bson:"totalDocsExamined"`
+		} `bson:"executionStats"`
+	}
+	err := store.database.RunCommand(ctx, bson.D{
+		{Key: "explain", Value: bson.D{
+			{Key: "find", Value: store.users.collection.Name()},
+			{Key: "filter", Value: userIDFilter(target)},
+		}},
+		{Key: "verbosity", Value: "executionStats"},
+	}).Decode(&plan)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), plan.ExecutionStats.NReturned)
+	assert.Equal(t, int64(1), plan.ExecutionStats.TotalDocsExamined, "lookup by user ID must not scan the collection")
+}
