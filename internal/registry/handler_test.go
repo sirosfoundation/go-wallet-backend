@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -574,4 +577,260 @@ func TestHandler_RegisterRootAliases(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		assert.Equal(t, want, w.Code, path)
 	}
+}
+
+const servedTestVCT = "https://example.com/credential/v1"
+
+// setupServedTest returns a handler and router over store. A non-nil client
+// is used for image fetches.
+func setupServedTest(t *testing.T, store *Store, client *http.Client) (*Handler, *gin.Engine) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	var opts []HandlerOption
+	if client != nil {
+		opts = append(opts, WithHTTPClient(client))
+	}
+	handler := NewHandler(store, nil, nil, testHandlerLogger(), opts...)
+	t.Cleanup(handler.Close)
+	router := gin.New()
+	handler.RegisterRoutes(router)
+	return handler, router
+}
+
+func getTypeMetadata(router *gin.Engine, vct, ifNoneMatch string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("GET", "/type-metadata?vct="+vct, nil)
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	router.ServeHTTP(w, req)
+	return w
+}
+
+// servedCount returns the number of cached documents after a collection.
+func servedCount(h *Handler) int {
+	runtime.GC()
+	h.servedMu.Lock()
+	defer h.servedMu.Unlock()
+	return len(h.served)
+}
+
+// newImageServer serves a PNG at /logo.png, counting requests. While fail is
+// set it answers 500.
+func newImageServer(t *testing.T, hits *atomic.Int32, fail *atomic.Bool) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if fail != nil && fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestHandler_GetTypeMetadata_ProcessesEntryOnce(t *testing.T) {
+	var hits atomic.Int32
+	srv := newImageServer(t, &hits, nil)
+
+	store := NewStore("")
+	store.Put(&VCTMEntry{
+		VCT:            servedTestVCT,
+		AttestationLoS: "iso_18045_high",
+		Metadata:       json.RawMessage(`{"vct":"` + servedTestVCT + `","logo":{"uri":"` + srv.URL + `/logo.png"}}`),
+	})
+	h, router := setupServedTest(t, store, srv.Client())
+
+	first := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, first.Code)
+	assert.Contains(t, first.Body.String(), "data:image/png;base64,")
+	assert.Contains(t, first.Body.String(), `"attestation_los":"iso_18045_high"`)
+
+	entry, _ := store.Get(servedTestVCT)
+	doc := h.servedDocFor(t.Context(), entry)
+
+	for i := 0; i < 5; i++ {
+		w := getTypeMetadata(router, servedTestVCT, "")
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, first.Body.Bytes(), w.Body.Bytes())
+		assert.Equal(t, first.Header().Get("ETag"), w.Header().Get("ETag"))
+	}
+
+	assert.Equal(t, int32(1), hits.Load(), "the image must be fetched once for all requests")
+	assert.Same(t, doc, h.servedDocFor(t.Context(), entry), "the processed document must be reused")
+	assert.True(t, doc.expires.IsZero(), "a complete embed is kept for the entry's lifetime")
+}
+
+func TestHandler_GetTypeMetadata_ReplacedAndDeletedEntry(t *testing.T) {
+	store := NewStore("")
+	store.Put(&VCTMEntry{
+		VCT:            servedTestVCT,
+		AttestationLoS: "iso_18045_high",
+		Metadata:       json.RawMessage(`{"vct":"` + servedTestVCT + `","name":"old"}`),
+	})
+	h, router := setupServedTest(t, store, nil)
+
+	old := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, old.Code)
+	assert.Contains(t, old.Body.String(), `"name":"old"`)
+	require.Equal(t, 1, servedCount(h))
+
+	// Replace through Store.Update, as the poll loop does.
+	store.Update(map[string]*VCTMEntry{
+		servedTestVCT: {
+			VCT:            servedTestVCT,
+			AttestationLoS: "iso_18045_high",
+			Metadata:       json.RawMessage(`{"vct":"` + servedTestVCT + `","name":"new"}`),
+		},
+	}, "https://registry.example.com")
+
+	updated := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, updated.Code)
+	assert.Contains(t, updated.Body.String(), `"name":"new"`)
+	assert.NotEqual(t, old.Header().Get("ETag"), updated.Header().Get("ETag"))
+	assert.Eventually(t, func() bool { return servedCount(h) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"the replaced entry's document must be released")
+
+	// A same-content replacement through Store.Set, as a dynamic fetch does,
+	// is served from the new entry.
+	store.Set(servedTestVCT, &VCTMEntry{
+		VCT:      servedTestVCT,
+		Metadata: json.RawMessage(`{"vct":"` + servedTestVCT + `","name":"new"}`),
+	})
+	withoutLoS := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, withoutLoS.Code)
+	assert.NotContains(t, withoutLoS.Body.String(), "attestation_los")
+	assert.NotEqual(t, updated.Header().Get("ETag"), withoutLoS.Header().Get("ETag"))
+
+	store.Delete(servedTestVCT)
+	assert.Equal(t, http.StatusNotFound, getTypeMetadata(router, servedTestVCT, "").Code)
+	assert.Eventually(t, func() bool { return servedCount(h) == 0 }, 5*time.Second, 10*time.Millisecond,
+		"a deleted entry's document must be released")
+}
+
+func TestHandler_GetTypeMetadata_ETag(t *testing.T) {
+	store := NewStore("")
+	store.Put(&VCTMEntry{
+		VCT:      servedTestVCT,
+		Metadata: json.RawMessage(`{"vct":"` + servedTestVCT + `"}`),
+	})
+	_, router := setupServedTest(t, store, nil)
+
+	first := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, first.Code)
+	etag := first.Header().Get("ETag")
+	require.Regexp(t, `^"[0-9a-f]{64}"$`, etag)
+
+	for _, match := range []string{etag, "W/" + etag, `"other", ` + etag, "*"} {
+		w := getTypeMetadata(router, servedTestVCT, match)
+		assert.Equal(t, http.StatusNotModified, w.Code, "If-None-Match: %s", match)
+		assert.Empty(t, w.Body.Bytes(), "If-None-Match: %s", match)
+		assert.Equal(t, etag, w.Header().Get("ETag"), "If-None-Match: %s", match)
+	}
+
+	stale := getTypeMetadata(router, servedTestVCT, `"0000"`)
+	assert.Equal(t, http.StatusOK, stale.Code)
+	assert.Equal(t, first.Body.Bytes(), stale.Body.Bytes())
+	assert.Equal(t, etag, stale.Header().Get("ETag"))
+}
+
+func TestHandler_GetTypeMetadata_RawBytesUnchanged(t *testing.T) {
+	// Whitespace, key order and number spelling of the stored document are
+	// served as stored.
+	raw := "{ \"vct\" : \"" + servedTestVCT + "\",\n  \"z\": 1.0, \"a\": [1e2, \"<&>\"] }\n"
+	store := NewStore("")
+	store.Put(&VCTMEntry{VCT: servedTestVCT, Metadata: json.RawMessage(raw)})
+	_, router := setupServedTest(t, store, nil)
+
+	for i := 0; i < 2; i++ {
+		w := getTypeMetadata(router, servedTestVCT, "")
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+		assert.Empty(t, w.Header().Get("Cache-Control"))
+		assert.Equal(t, raw, w.Body.String())
+	}
+}
+
+func TestHandler_GetTypeMetadata_PartialEmbedRetried(t *testing.T) {
+	var hits atomic.Int32
+	var fail atomic.Bool
+	fail.Store(true)
+	srv := newImageServer(t, &hits, &fail)
+
+	store := NewStore("")
+	store.Put(&VCTMEntry{
+		VCT:      servedTestVCT,
+		Metadata: json.RawMessage(`{"vct":"` + servedTestVCT + `","logo":{"uri":"` + srv.URL + `/logo.png"}}`),
+	})
+	h, router := setupServedTest(t, store, srv.Client())
+	entry, _ := store.Get(servedTestVCT)
+
+	// The failed image keeps its URL, and the result is reused until it expires.
+	partial := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, partial.Code)
+	assert.Contains(t, partial.Body.String(), srv.URL+"/logo.png")
+	fail.Store(false)
+	again := getTypeMetadata(router, servedTestVCT, "")
+	assert.Equal(t, partial.Body.Bytes(), again.Body.Bytes())
+	assert.Equal(t, int32(1), hits.Load(), "a partial embed is reused within its lifetime")
+
+	doc := h.servedDocFor(t.Context(), entry)
+	until := time.Until(doc.expires)
+	assert.Greater(t, until, time.Duration(0))
+	assert.LessOrEqual(t, until, partialEmbedTTL)
+
+	// Once expired, the next request embeds again and keeps the complete result.
+	h.servedMu.Lock()
+	doc.expires = time.Now().Add(-time.Second)
+	h.servedMu.Unlock()
+
+	complete := getTypeMetadata(router, servedTestVCT, "")
+	require.Equal(t, http.StatusOK, complete.Code)
+	assert.Contains(t, complete.Body.String(), "data:image/png;base64,")
+	assert.NotEqual(t, partial.Header().Get("ETag"), complete.Header().Get("ETag"))
+	assert.Equal(t, int32(2), hits.Load())
+
+	getTypeMetadata(router, servedTestVCT, "")
+	assert.Equal(t, int32(2), hits.Load(), "a complete embed is not repeated")
+	assert.True(t, h.servedDocFor(t.Context(), entry).expires.IsZero())
+	assert.Equal(t, 1, servedCount(h))
+}
+
+func TestHandler_GetTypeMetadata_ConcurrentSingleBuild(t *testing.T) {
+	var hits atomic.Int32
+	srv := newImageServer(t, &hits, nil)
+
+	store := NewStore("")
+	store.Put(&VCTMEntry{
+		VCT:            servedTestVCT,
+		AttestationLoS: "iso_18045_high",
+		Metadata:       json.RawMessage(`{"vct":"` + servedTestVCT + `","logo":{"uri":"` + srv.URL + `/logo.png"}}`),
+	})
+	_, router := setupServedTest(t, store, srv.Client())
+
+	const n = 32
+	bodies := make([]string, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			w := getTypeMetadata(router, servedTestVCT, "")
+			assert.Equal(t, http.StatusOK, w.Code)
+			bodies[i] = w.Body.String()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for _, body := range bodies {
+		assert.Equal(t, bodies[0], body)
+	}
+	assert.Contains(t, bodies[0], "data:image/png;base64,")
+	assert.Equal(t, int32(1), hits.Load(), "concurrent requests share one embed")
 }
