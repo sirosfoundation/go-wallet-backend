@@ -193,29 +193,44 @@ func (t TaggedBytes) WriteJSON(w io.Writer) error {
 	return err
 }
 
+// jsonSpace is the whitespace JSON allows between tokens.
+const jsonSpace = " \t\r\n"
+
+// isBase64URLText reports whether b holds only base64url characters and padding.
+func isBase64URLText(b []byte) bool {
+	for _, c := range b {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '=':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // taggedPayload returns the encoded value of data when data is exactly the
-// object {"$b64u":"<value>"} and the value has no JSON escapes. The result
-// aliases data.
+// JSON object {"$b64u":"<value>"} and the value holds only base64url
+// characters and padding. The result aliases data.
 func taggedPayload(data []byte) ([]byte, bool) {
-	rest := bytes.TrimSpace(data)
+	rest := bytes.Trim(data, jsonSpace)
 	for _, tok := range []string{"{", `"` + tagKey + `"`, ":", `"`} {
 		if !bytes.HasPrefix(rest, []byte(tok)) {
 			return nil, false
 		}
 		rest = rest[len(tok):]
 		if tok != `"` {
-			rest = bytes.TrimLeft(rest, " \t\r\n")
+			rest = bytes.TrimLeft(rest, jsonSpace)
 		}
 	}
 	if !bytes.HasSuffix(rest, []byte("}")) {
 		return nil, false
 	}
-	rest = bytes.TrimRight(rest[:len(rest)-1], " \t\r\n")
+	rest = bytes.TrimRight(rest[:len(rest)-1], jsonSpace)
 	if !bytes.HasSuffix(rest, []byte(`"`)) {
 		return nil, false
 	}
 	payload := rest[:len(rest)-1]
-	if bytes.ContainsAny(payload, `"\`) {
+	if !isBase64URLText(payload) {
 		return nil, false
 	}
 	return payload, true
