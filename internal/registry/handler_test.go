@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -731,6 +732,12 @@ func TestHandler_GetTypeMetadata_ETag(t *testing.T) {
 		assert.Equal(t, etag, w.Header().Get("ETag"), "If-None-Match: %s", match)
 	}
 
+	// A "*" inside an entity-tag is part of that tag.
+	for _, match := range []string{`"unrelated,*,opaque"`, `"a", "b,*"`} {
+		w := getTypeMetadata(router, servedTestVCT, match)
+		assert.Equal(t, http.StatusOK, w.Code, "If-None-Match: %s", match)
+	}
+
 	stale := getTypeMetadata(router, servedTestVCT, `"0000"`)
 	assert.Equal(t, http.StatusOK, stale.Code)
 	assert.Equal(t, first.Body.Bytes(), stale.Body.Bytes())
@@ -833,4 +840,29 @@ func TestHandler_GetTypeMetadata_ConcurrentSingleBuild(t *testing.T) {
 	}
 	assert.Contains(t, bodies[0], "data:image/png;base64,")
 	assert.Equal(t, int32(1), hits.Load(), "concurrent requests share one embed")
+}
+
+// serveOnce builds a handler, serves one cached document from it, closes it
+// and returns a weak reference to it.
+//
+//go:noinline
+func serveOnce(t *testing.T) weak.Pointer[Handler] {
+	store := NewStore("")
+	store.Put(&VCTMEntry{
+		VCT:      servedTestVCT,
+		Metadata: json.RawMessage(`{"vct":"` + servedTestVCT + `"}`),
+	})
+	h := NewHandler(store, nil, nil, testHandlerLogger())
+	entry, _ := store.Get(servedTestVCT)
+	require.NotNil(t, h.servedDocFor(t.Context(), entry))
+	h.Close()
+	return weak.Make(h)
+}
+
+func TestHandler_ServedCacheDoesNotKeepHandlerAlive(t *testing.T) {
+	ref := serveOnce(t)
+	assert.Eventually(t, func() bool {
+		runtime.GC()
+		return ref.Value() == nil
+	}, 5*time.Second, 10*time.Millisecond, "a released handler must be collectable")
 }

@@ -304,7 +304,10 @@ func (h *Handler) servedDocFor(ctx context.Context, entry *VCTMEntry) *servedDoc
 
 		h.servedMu.Lock()
 		if _, tracked := h.served[key]; !tracked {
-			runtime.AddCleanup(entry, h.dropServed, key)
+			// The cleanup holds the handler weakly: the handler reaches the
+			// entry through its store, and a cleanup that reaches its own
+			// target keeps both alive.
+			runtime.AddCleanup(entry, dropServed, servedRef{handler: weak.Make(h), key: key})
 		}
 		h.served[key] = doc
 		h.servedMu.Unlock()
@@ -326,12 +329,22 @@ func (h *Handler) lookupServed(key weak.Pointer[VCTMEntry]) *servedDoc {
 	return doc
 }
 
+// servedRef names one cached document without keeping its handler or entry alive.
+type servedRef struct {
+	handler weak.Pointer[Handler]
+	key     weak.Pointer[VCTMEntry]
+}
+
 // dropServed releases the cached document of an entry that has been collected.
-func (h *Handler) dropServed(key weak.Pointer[VCTMEntry]) {
+func dropServed(ref servedRef) {
+	h := ref.handler.Value()
+	if h == nil {
+		return
+	}
 	h.servedMu.Lock()
 	defer h.servedMu.Unlock()
 
-	delete(h.served, key)
+	delete(h.served, ref.key)
 }
 
 // buildServedDoc embeds images into the entry's metadata, merges
@@ -393,9 +406,13 @@ func hasEmbeddableImages(data []byte) bool {
 // the weak comparison RFC 9110 section 13.1.2 prescribes for that header.
 func etagMatches(ifNoneMatch []string, etag string) bool {
 	for _, value := range ifNoneMatch {
+		// "*" is a wildcard only as the whole field value; inside an
+		// entity-tag it is an ordinary character.
+		if strings.TrimSpace(value) == "*" {
+			return true
+		}
 		for _, candidate := range strings.Split(value, ",") {
-			candidate = strings.TrimSpace(candidate)
-			if candidate == "*" || strings.TrimPrefix(candidate, "W/") == etag {
+			if strings.TrimPrefix(strings.TrimSpace(candidate), "W/") == etag {
 				return true
 			}
 		}
