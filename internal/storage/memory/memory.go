@@ -290,6 +290,30 @@ func (s *UserStore) GetByID(ctx context.Context, id domain.UserID) (*domain.User
 	return deepCopyUser(user), nil
 }
 
+func (s *UserStore) GetByIDWithoutPrivateData(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	user, exists := s.data[id.String()]
+	if !exists {
+		return nil, storage.ErrNotFound
+	}
+	view := *user
+	view.PrivateData = nil
+	return deepCopyUser(&view), nil
+}
+
+func (s *UserStore) GetPrivateDataETag(ctx context.Context, id domain.UserID) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	user, exists := s.data[id.String()]
+	if !exists {
+		return "", storage.ErrNotFound
+	}
+	return user.PrivateDataETag, nil
+}
+
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

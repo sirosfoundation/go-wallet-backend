@@ -1338,3 +1338,47 @@ func TestUserStore_LookupByIDUsesIDIndex(t *testing.T) {
 	assert.Equal(t, int64(1), plan.ExecutionStats.NReturned)
 	assert.Equal(t, int64(1), plan.ExecutionStats.TotalDocsExamined, "lookup by user ID must not scan the collection")
 }
+
+func TestUserStore_ProjectedReads(t *testing.T) {
+	store := skipIfNoMongo(t)
+	ctx := context.Background()
+
+	username := "projected"
+	user := &domain.User{
+		UUID:                domain.NewUserID(),
+		DID:                 "did:key:projected",
+		Username:            &username,
+		Keys:                []byte("keys"),
+		WebauthnCredentials: []domain.WebauthnCredential{{ID: "cred-1", CredentialID: []byte("a")}},
+	}
+	user.UpdatePrivateData([]byte("blob"))
+	require.NoError(t, store.Users().Create(ctx, user))
+
+	view, err := store.Users().GetByIDWithoutPrivateData(ctx, user.UUID)
+	require.NoError(t, err)
+	assert.Nil(t, view.PrivateData)
+	assert.Equal(t, user.PrivateDataETag, view.PrivateDataETag)
+	assert.Equal(t, user.UUID, view.UUID)
+	assert.Equal(t, user.DID, view.DID)
+	assert.Equal(t, &username, view.Username)
+	assert.Equal(t, []byte("keys"), view.Keys)
+	require.Len(t, view.WebauthnCredentials, 1)
+	assert.Equal(t, "cred-1", view.WebauthnCredentials[0].ID)
+
+	etag, err := store.Users().GetPrivateDataETag(ctx, user.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, user.PrivateDataETag, etag)
+
+	missing := domain.NewUserID()
+	_, err = store.Users().GetByIDWithoutPrivateData(ctx, missing)
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+	_, err = store.Users().GetPrivateDataETag(ctx, missing)
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+
+	// A record stored without an ETag reports an empty one.
+	_, err = store.users.collection.UpdateOne(ctx, userIDFilter(user.UUID), bson.M{"$unset": bson.M{"private_data_etag": ""}})
+	require.NoError(t, err)
+	etag, err = store.Users().GetPrivateDataETag(ctx, user.UUID)
+	require.NoError(t, err)
+	assert.Empty(t, etag)
+}
