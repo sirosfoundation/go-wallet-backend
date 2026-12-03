@@ -2610,3 +2610,46 @@ func TestUserStore_Modify_IsAtomic(t *testing.T) {
 		t.Errorf("version = %d, want %d", got.Version, workers)
 	}
 }
+
+func TestUserStore_ProjectedReads(t *testing.T) {
+	store := NewStore()
+	ctx := context.Background()
+
+	user := &domain.User{UUID: domain.NewUserID(), DID: "did:key:projected"}
+	user.UpdatePrivateData([]byte("blob"))
+	if err := store.Users().Create(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := store.Users().GetByIDWithoutPrivateData(ctx, user.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.PrivateData != nil {
+		t.Errorf("PrivateData = %q, want nil", view.PrivateData)
+	}
+	if view.PrivateDataETag != user.PrivateDataETag || view.DID != user.DID {
+		t.Errorf("view = %+v", view)
+	}
+	// The stored record keeps its blob.
+	full, err := store.Users().GetByID(ctx, user.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(full.PrivateData) != "blob" {
+		t.Errorf("stored PrivateData = %q, want blob", full.PrivateData)
+	}
+
+	etag, err := store.Users().GetPrivateDataETag(ctx, user.UUID)
+	if err != nil || etag != user.PrivateDataETag {
+		t.Errorf("GetPrivateDataETag = %q, %v", etag, err)
+	}
+
+	missing := domain.NewUserID()
+	if _, err := store.Users().GetByIDWithoutPrivateData(ctx, missing); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("GetByIDWithoutPrivateData(missing) = %v", err)
+	}
+	if _, err := store.Users().GetPrivateDataETag(ctx, missing); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("GetPrivateDataETag(missing) = %v", err)
+	}
+}

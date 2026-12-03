@@ -338,6 +338,34 @@ func (s *UserStore) GetByID(ctx context.Context, id domain.UserID) (*domain.User
 	return &user, nil
 }
 
+func (s *UserStore) GetByIDWithoutPrivateData(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	var user domain.User
+	opts := options.FindOne().SetProjection(bson.D{{Key: "private_data", Value: 0}})
+	err := s.collection.FindOne(ctx, userIDFilter(id), opts).Decode(&user)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return nil, storage.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+	return &user, nil
+}
+
+func (s *UserStore) GetPrivateDataETag(ctx context.Context, id domain.UserID) (string, error) {
+	var doc struct {
+		ETag string `bson:"private_data_etag"`
+	}
+	opts := options.FindOne().SetProjection(bson.D{{Key: "private_data_etag", Value: 1}})
+	err := s.collection.FindOne(ctx, userIDFilter(id), opts).Decode(&doc)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return "", storage.ErrNotFound
+		}
+		return "", fmt.Errorf("failed to get private data etag: %w", err)
+	}
+	return doc.ETag, nil
+}
+
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
 	var user domain.User
 	err := s.collection.FindOne(ctx, bson.M{"username": username}).Decode(&user)
@@ -497,7 +525,13 @@ func (s *UserStore) UpdateCredentialAuthenticator(ctx context.Context, id domain
 		// this is what makes the returned "transitioned" value a genuine
 		// compare-and-set outcome of the single atomic operation, rather
 		// than a separate, racy read.
-		SetReturnDocument(options.Before)
+		SetReturnDocument(options.Before).
+		// The pre-image is read only for each credential's ID and clone
+		// warning.
+		SetProjection(bson.D{
+			{Key: "webauthn_credentials.id", Value: 1},
+			{Key: "webauthn_credentials.authenticator.clone_warning", Value: 1},
+		})
 
 	var before domain.User
 	err := s.collection.FindOneAndUpdate(ctx, userIDFilter(id), update, opts).Decode(&before)

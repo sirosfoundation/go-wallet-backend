@@ -69,7 +69,7 @@ func (h *AdminHandlers) GetUserDetail(c *gin.Context) {
 		return
 	}
 
-	user, err := h.store.Users().GetByID(c.Request.Context(), userID)
+	user, err := h.store.Users().GetByIDWithoutPrivateData(c.Request.Context(), userID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
