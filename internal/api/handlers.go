@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -551,7 +552,18 @@ func (h *Handlers) GetPrivateData(c *gin.Context) {
 	}
 
 	c.Header("X-Private-Data-ETag", etag)
-	c.JSON(200, gin.H{"privateData": taggedbinary.TaggedBytes(data)})
+	writePrivateData(c, data)
+}
+
+// writePrivateData writes the 200 response {"privateData": <tagged binary>},
+// encoding data straight into the response.
+func writePrivateData(c *gin.Context, data []byte) {
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Status(http.StatusOK)
+	// A write error means the client is gone; there is nothing left to send.
+	_, _ = io.WriteString(c.Writer, `{"privateData":`)
+	_ = taggedbinary.TaggedBytes(data).WriteJSON(c.Writer)
+	_, _ = io.WriteString(c.Writer, "}")
 }
 
 // respondPrivateDataOwnership writes the HTTP 422 response for a refused

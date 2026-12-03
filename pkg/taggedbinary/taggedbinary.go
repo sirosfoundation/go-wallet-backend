@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 const tagKey = "$b64u"
@@ -171,10 +172,83 @@ func (t TaggedBytes) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{tagKey: encoded})
 }
 
+// WriteJSON writes the MarshalJSON form of t to w, encoding the bytes as a
+// stream instead of building the encoded value in memory.
+func (t TaggedBytes) WriteJSON(w io.Writer) error {
+	if t == nil {
+		_, err := io.WriteString(w, "null")
+		return err
+	}
+	if _, err := io.WriteString(w, `{"`+tagKey+`":"`); err != nil {
+		return err
+	}
+	enc := base64.NewEncoder(base64.RawURLEncoding, w)
+	if _, err := enc.Write(t); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, `"}`)
+	return err
+}
+
+// taggedPayload returns the encoded value of data when data is exactly the
+// object {"$b64u":"<value>"} and the value has no JSON escapes. The result
+// aliases data.
+func taggedPayload(data []byte) ([]byte, bool) {
+	rest := bytes.TrimSpace(data)
+	for _, tok := range []string{"{", `"` + tagKey + `"`, ":", `"`} {
+		if !bytes.HasPrefix(rest, []byte(tok)) {
+			return nil, false
+		}
+		rest = rest[len(tok):]
+		if tok != `"` {
+			rest = bytes.TrimLeft(rest, " \t\r\n")
+		}
+	}
+	if !bytes.HasSuffix(rest, []byte("}")) {
+		return nil, false
+	}
+	rest = bytes.TrimRight(rest[:len(rest)-1], " \t\r\n")
+	if !bytes.HasSuffix(rest, []byte(`"`)) {
+		return nil, false
+	}
+	payload := rest[:len(rest)-1]
+	if bytes.ContainsAny(payload, `"\`) {
+		return nil, false
+	}
+	return payload, true
+}
+
+// decodeBase64URL decodes src as base64url, without or with padding.
+func decodeBase64URL(src []byte) ([]byte, error) {
+	dst := make([]byte, base64.RawURLEncoding.DecodedLen(len(src)))
+	n, err := base64.RawURLEncoding.Decode(dst, src)
+	if err != nil {
+		// Try with padding
+		n, err = base64.URLEncoding.Decode(dst, src)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode base64url: %w", err)
+		}
+	}
+	return dst[:n], nil
+}
+
 // UnmarshalJSON implements json.Unmarshaler for TaggedBytes.
 func (t *TaggedBytes) UnmarshalJSON(data []byte) error {
 	if bytes.Equal(data, []byte("null")) {
 		*t = nil
+		return nil
+	}
+
+	// The common form is decoded straight from data.
+	if payload, ok := taggedPayload(data); ok {
+		decoded, err := decodeBase64URL(payload)
+		if err != nil {
+			return err
+		}
+		*t = decoded
 		return nil
 	}
 

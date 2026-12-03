@@ -1,6 +1,7 @@
 package taggedbinary
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -328,5 +329,58 @@ func TestTaggedBytes_InStruct(t *testing.T) {
 
 	if string(output.Data) != "Hello" || output.Name != "test" {
 		t.Errorf("Unmarshal in struct failed: got %v", output)
+	}
+}
+
+func TestTaggedBytes_WriteJSONMatchesMarshalJSON(t *testing.T) {
+	for _, in := range []TaggedBytes{nil, {}, []byte("a"), []byte("ab"), []byte("abc"), bytes.Repeat([]byte{0xfb, 0xff, 0x00}, 1000)} {
+		want, err := in.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got bytes.Buffer
+		if err := in.WriteJSON(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got.Bytes(), want) {
+			t.Errorf("WriteJSON(%d bytes) = %q, want %q", len(in), got.Bytes(), want)
+		}
+	}
+}
+
+// TestTaggedBytes_UnmarshalDirectForm checks the form decoded straight from
+// the input, and that every other form still takes the general path.
+func TestTaggedBytes_UnmarshalDirectForm(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		direct  bool
+		want    []byte
+		wantErr bool
+	}{
+		{name: "compact", in: `{"$b64u":"aGVsbG8"}`, direct: true, want: []byte("hello")},
+		{name: "padded", in: `{"$b64u":"aGk="}`, direct: true, want: []byte("hi")},
+		{name: "empty", in: `{"$b64u":""}`, direct: true, want: []byte{}},
+		{name: "whitespace", in: " {\n\t\"$b64u\" :\r\n \"aGVsbG8\" } \n", direct: true, want: []byte("hello")},
+		{name: "invalid base64", in: `{"$b64u":"!!!"}`, direct: true, wantErr: true},
+		{name: "escape in value", in: `{"$b64u":"aGk\u003d"}`, want: []byte("hi")},
+		{name: "second key", in: `{"$b64u":"aGVsbG8","x":"y"}`, want: []byte("hello")},
+		{name: "other key first", in: `{"x":"y","$b64u":"aGVsbG8"}`, want: []byte("hello")},
+		{name: "plain string", in: `"aGVsbG8"`, want: []byte("hello")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := taggedPayload([]byte(tc.in)); ok != tc.direct {
+				t.Errorf("taggedPayload ok = %v, want %v", ok, tc.direct)
+			}
+			var got TaggedBytes
+			err := got.UnmarshalJSON([]byte(tc.in))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && !bytes.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
