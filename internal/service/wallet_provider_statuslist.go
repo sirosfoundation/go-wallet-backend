@@ -55,11 +55,15 @@ const (
 const emptyStatusListSize = 8
 
 // statusListTokenLifetime is how long one signed Status List Token is
-// served, and the max-age the response advertises for it.
+// served. The response advertises what is left of it as max-age.
 const statusListTokenLifetime = 300 * time.Second
 
-// statusListCacheControl is the Cache-Control value of a served token.
-var statusListCacheControl = "public, max-age=" + strconv.Itoa(int(statusListTokenLifetime/time.Second))
+// statusListCacheControl is the Cache-Control value of a token that has
+// remaining left of its lifetime, so a downstream cache holds it no longer
+// than this process does.
+func statusListCacheControl(remaining time.Duration) string {
+	return "public, max-age=" + strconv.Itoa(int(remaining/time.Second))
+}
 
 // kaStatusIndex maps a KA's normalized key_storage tiers onto the
 // type-shared status list index for that keystore type (CS-04 §7.2.3
@@ -198,13 +202,14 @@ func registerWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProvide
 	// signedToken returns the cached token while it is within its lifetime
 	// and signs a new one otherwise. A signing error leaves the cache
 	// untouched, so the next request signs again.
-	signedToken := func() ([]byte, error) {
+	// It also returns how much of the token's lifetime is left.
+	signedToken := func() ([]byte, time.Duration, error) {
 		mu.Lock()
 		defer mu.Unlock()
 
 		now := clock()
-		if cached != nil && now.Sub(signedAt) < statusListTokenLifetime {
-			return cached, nil
+		if age := now.Sub(signedAt); cached != nil && age < statusListTokenLifetime {
+			return cached, statusListTokenLifetime - age, nil
 		}
 
 		claims := jwt.MapClaims{
@@ -240,20 +245,20 @@ func registerWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProvide
 
 		tokenString, err := wp.jwtSigner.SignToken(token)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		cached, signedAt = []byte(tokenString), now
-		return cached, nil
+		return cached, statusListTokenLifetime, nil
 	}
 
 	router.GET(StatusListPath, func(c *gin.Context) {
-		token, err := signedToken()
+		token, remaining, err := signedToken()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "STATUS_LIST_SIGNING_FAILED"})
 			return
 		}
 
-		c.Header("Cache-Control", statusListCacheControl)
+		c.Header("Cache-Control", statusListCacheControl(remaining))
 		c.Data(http.StatusOK, "application/statuslist+jwt", token)
 	})
 }

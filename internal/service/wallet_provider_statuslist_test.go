@@ -361,9 +361,14 @@ func TestRegisterWalletProviderStatusListRoute_SignsOncePerWindow(t *testing.T) 
 	}
 
 	// The last second of the window still serves the cached token.
+	// Cache-Control carries what is left of the token's lifetime.
 	clock.advance(statusListTokenLifetime - time.Second)
-	if body := getStatusList(router).Body.String(); body != first {
+	last := getStatusList(router)
+	if body := last.Body.String(); body != first {
 		t.Error("token changed before the window elapsed")
+	}
+	if cc := last.Header().Get("Cache-Control"); cc != "public, max-age=1" {
+		t.Errorf("Cache-Control one second before the window ends = %q, want public, max-age=1", cc)
 	}
 	if got := signer.calls.Load(); got != 1 {
 		t.Fatalf("signings before the window elapsed = %d, want 1", got)
@@ -371,7 +376,11 @@ func TestRegisterWalletProviderStatusListRoute_SignsOncePerWindow(t *testing.T) 
 
 	// The window has elapsed: one new signing, iat moves to the new time.
 	clock.advance(time.Second)
-	_, iat = statusListIat(t, getStatusList(router).Body.String(), signer.Public())
+	renewed := getStatusList(router)
+	if cc := renewed.Header().Get("Cache-Control"); cc != "public, max-age=300" {
+		t.Errorf("Cache-Control of a new token = %q, want public, max-age=300", cc)
+	}
+	_, iat = statusListIat(t, renewed.Body.String(), signer.Public())
 	if want := start + int64(statusListTokenLifetime/time.Second); iat != want {
 		t.Errorf("iat after the window = %d, want %d", iat, want)
 	}
