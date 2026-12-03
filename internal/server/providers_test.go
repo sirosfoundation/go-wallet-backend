@@ -1837,3 +1837,38 @@ func TestAssurancePreviewRoute_RegisteredAndGuardedInBothProviders(t *testing.T)
 		})
 	}
 }
+
+// The AuthZEN proxy reads per-tenant PDP configuration through the same cached
+// lookup as the auth middleware.
+func TestNewBackendProvider_AuthZENProxySharesTenantCache(t *testing.T) {
+	keyPath, _ := writeTestECKeyAndCert(t, t.TempDir(), "as-signing")
+
+	cfg := minimalTestConfig()
+	cfg.Storage = config.StorageConfig{Type: "memory"}
+	cfg.Server.RPName = "Test App"
+	cfg.AS = config.ASConfig{
+		Enabled:        true,
+		SigningKeyPath: keyPath,
+		ExternalURL:    "https://as.example.com",
+		SessionStore:   "memory",
+		DefaultMaxTAC:  "rwl",
+	}
+	cfg.AuthZENProxy = config.AuthZENProxyConfig{Enabled: true, PDPURL: "https://pdp.example.com", Timeout: 30}
+
+	p, err := NewBackendProvider(cfg, zap.NewNop(), nil)
+	if err != nil {
+		t.Fatalf("NewBackendProvider: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	if p.authzenHandler == nil {
+		t.Fatal("expected the AuthZEN proxy handler to be built")
+	}
+	cache, ok := p.authzenHandler.TenantLookup().(*middleware.CachedTenantLookup)
+	if !ok {
+		t.Fatalf("AuthZEN proxy tenant lookup is %T, want *middleware.CachedTenantLookup", p.authzenHandler.TenantLookup())
+	}
+	if shared, _ := p.TenantLookup().(*middleware.CachedTenantLookup); cache != shared {
+		t.Error("AuthZEN proxy and auth middleware must share one tenant cache")
+	}
+}

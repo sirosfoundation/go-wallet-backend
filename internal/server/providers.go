@@ -672,7 +672,10 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 		metadataResolver = r
 	}
 
-	authzenHandler, err := api.NewAuthZENProxyHandlerFromConfig(cfg, store.Tenants(), store.Issuers(), metadataResolver, httpClient, logger)
+	// One cached tenant lookup for every per-request tenant read of the process.
+	tenants := middleware.NewCachedTenantLookup(store.Tenants())
+
+	authzenHandler, err := api.NewAuthZENProxyHandlerFromConfig(cfg, tenants, store.Issuers(), metadataResolver, httpClient, logger)
 	if err != nil {
 		if closeErr := store.Close(); closeErr != nil {
 			logger.Error("Failed to close store after AuthZEN proxy initialization failure", zap.Error(closeErr))
@@ -684,8 +687,6 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 	// provider (#382/#383).
 	authProvider := NewAuthProvider(cfg, store, logger, roles)
 
-	// One cached tenant lookup for every request-authentication path of the process.
-	tenants := middleware.NewCachedTenantLookup(store.Tenants())
 	authProvider.tenants = tenants
 
 	// Initialize AS module when enabled.
