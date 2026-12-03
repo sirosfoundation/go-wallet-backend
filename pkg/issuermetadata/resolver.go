@@ -238,6 +238,9 @@ func readLimitedBody(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
+// maxCacheEntries is the maximum number of issuers held in the cache.
+const maxCacheEntries = 1024
+
 // Resolver fetches and caches OpenID4VCI issuer metadata.
 // Safe for concurrent use. Concurrent requests for the same issuer
 // are coalesced via singleflight to avoid duplicate outgoing HTTP requests.
@@ -1048,12 +1051,36 @@ func (r *Resolver) setCache(issuerURL string, result *fetchResult) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now()
+	if _, ok := r.cache[issuerURL]; !ok && len(r.cache) >= maxCacheEntries {
+		r.evictLocked(now)
+	}
 	r.cache[issuerURL] = &cachedEntry{
 		parsed:            result.metadata,
-		fetchedAt:         time.Now(),
+		fetchedAt:         now,
 		validated:         result.validated,
 		signed:            result.signed,
 		signerKeyMaterial: result.signerKeyMaterial,
+	}
+}
+
+// evictLocked makes room for one entry: it drops every expired entry and, when
+// the cache is still full, the entries closest to expiry. The caller holds r.mu.
+func (r *Resolver) evictLocked(now time.Time) {
+	for key, entry := range r.cache {
+		if now.Sub(entry.fetchedAt) > r.cfg.CacheTTL {
+			delete(r.cache, key)
+		}
+	}
+	for len(r.cache) >= maxCacheEntries {
+		var oldestKey string
+		var oldest time.Time
+		for key, entry := range r.cache {
+			if oldestKey == "" || entry.fetchedAt.Before(oldest) {
+				oldestKey, oldest = key, entry.fetchedAt
+			}
+		}
+		delete(r.cache, oldestKey)
 	}
 }
 

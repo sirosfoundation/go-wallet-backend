@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"strings"
@@ -480,6 +481,9 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 	return nil, errors.New("JWT signature does not match any resolved key")
 }
 
+// maxJWKSBytes is the maximum JWKS response body size (10 MiB).
+const maxJWKSBytes = 10 << 20
+
 // FetchJWKS fetches a JWKS from a URI using the given HTTP client.
 // This is a shared utility used by both OID4VCI and OID4VP handlers.
 func FetchJWKS(ctx context.Context, uri string, client *http.Client) (interface{}, error) {
@@ -500,7 +504,12 @@ func FetchJWKS(ctx context.Context, uri string, client *http.Client) (interface{
 	}
 
 	var jwks interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+	lr := &io.LimitedReader{R: resp.Body, N: maxJWKSBytes + 1}
+	err = json.NewDecoder(lr).Decode(&jwks)
+	if lr.N <= 0 {
+		return nil, fmt.Errorf("JWKS response exceeds maximum size of %d bytes", maxJWKSBytes)
+	}
+	if err != nil {
 		return nil, err
 	}
 

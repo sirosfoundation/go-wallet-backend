@@ -102,3 +102,62 @@ func TestFetchIssuerMetadata_MissingCredentialIssuerRefused(t *testing.T) {
 		t.Fatal("expected refusal")
 	}
 }
+
+// jsonOfSize returns a JSON object of exactly n bytes that starts with prefix
+// (an object opening such as `{"a":1,`).
+func jsonOfSize(prefix string, n int) string {
+	const head, tail = `"pad":"`, `"}`
+	return prefix + head + strings.Repeat("a", n-len(prefix)-len(head)-len(tail)) + tail
+}
+
+func TestDecodeJSONBody_SizeLimit(t *testing.T) {
+	var v map[string]interface{}
+	if err := decodeJSONBody(strings.NewReader(jsonOfSize("{", maxResponseBodyBytes)), &v); err != nil {
+		t.Errorf("body at the limit: %v", err)
+	}
+	err := decodeJSONBody(strings.NewReader(jsonOfSize("{", maxResponseBodyBytes+1)), &v)
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+		t.Errorf("body over the limit: err = %v, want a size error", err)
+	}
+}
+
+// Every remote metadata fetch refuses a response body over the limit.
+func TestMetadataFetch_ResponseOverLimit(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(jsonOfSize(`{"credential_issuer":"`+srv.URL+`","iacas":[],`, maxResponseBodyBytes+1)))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	_, issuerErr := fetchIssuerMetadata(ctx, srv.URL, srv.Client())
+	_, iacaErr := fetchIACACertificates(ctx, srv.URL, srv.Client())
+	_, verifierErr := fetchVerifierMetadata(ctx, srv.URL, srv.Client())
+	for name, err := range map[string]error{"issuer": issuerErr, "iacas": iacaErr, "verifier": verifierErr} {
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+			t.Errorf("%s: err = %v, want a size error", name, err)
+		}
+	}
+}
+
+// The body of a non-200 response is quoted in the error up to maxErrorBodyBytes.
+func TestMetadataFetch_ErrorBodyBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(strings.Repeat("e", 10*maxErrorBodyBytes)))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	_, issuerErr := fetchIssuerMetadata(ctx, srv.URL, srv.Client())
+	_, iacaErr := fetchIACACertificates(ctx, srv.URL, srv.Client())
+	_, verifierErr := fetchVerifierMetadata(ctx, srv.URL, srv.Client())
+	for name, err := range map[string]error{"issuer": issuerErr, "iacas": iacaErr, "verifier": verifierErr} {
+		if err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
+		if n := strings.Count(err.Error(), "e"); n > maxErrorBodyBytes+16 {
+			t.Errorf("%s: error quotes %d body bytes, want at most %d", name, n, maxErrorBodyBytes)
+		}
+	}
+}
