@@ -1297,6 +1297,10 @@ func (h *AuthZENProxyHandler) fetchAsDataURI(ctx context.Context, imageURL strin
 	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(body), nil
 }
 
+// TenantLookup returns the lookup the handler reads per-tenant PDP
+// configuration from.
+func (h *AuthZENProxyHandler) TenantLookup() TenantLookup { return h.tenantLookup }
+
 // getPDPURL returns the PDP URL for the given tenant.
 // If the tenant has a per-tenant PDP configured (in TrustConfig.PDPURL),
 // that URL is used. Otherwise, falls back to the global configuration.

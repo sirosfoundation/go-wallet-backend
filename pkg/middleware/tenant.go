@@ -10,7 +10,7 @@ import (
 // TenantHeaderMiddleware extracts the tenant from X-Tenant-ID header and validates it.
 // This is used for unauthenticated requests where tenant context is needed (e.g., login begin).
 // For authenticated requests, the JWT tenant_id claim is authoritative (set by TokenAuthMiddleware).
-func TenantHeaderMiddleware(store storage.Store) gin.HandlerFunc {
+func TenantHeaderMiddleware(tenants TenantLookup) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenantIDStr := c.GetHeader("X-Tenant-ID")
 		if tenantIDStr == "" {
@@ -21,7 +21,7 @@ func TenantHeaderMiddleware(store storage.Store) gin.HandlerFunc {
 		tenantID := domain.TenantID(tenantIDStr)
 
 		// Validate tenant exists
-		tenant, err := store.Tenants().GetByID(c.Request.Context(), tenantID)
+		tenant, err := tenants.GetByID(c.Request.Context(), tenantID)
 		if err != nil {
 			if err == storage.ErrNotFound {
 				c.JSON(404, gin.H{"error": "tenant not found"})
