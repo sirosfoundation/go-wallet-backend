@@ -20,6 +20,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sirosfoundation/go-cryptoutil"
 
+	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 	jwkutil "github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
 )
 
@@ -482,7 +483,7 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 }
 
 // maxJWKSBytes is the maximum JWKS response body size (10 MiB).
-const maxJWKSBytes = 10 << 20
+const maxJWKSBytes = httplimit.MaxResponseBodyBytes
 
 // FetchJWKS fetches a JWKS from a URI using the given HTTP client.
 // This is a shared utility used by both OID4VCI and OID4VP handlers.

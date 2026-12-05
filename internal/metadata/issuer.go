@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
 )
 
@@ -112,7 +113,7 @@ func fetchIssuerMetadata(ctx context.Context, issuerURL string, client *http.Cli
 }
 
 // maxResponseBodyBytes is the maximum metadata response body size (10 MiB).
-const maxResponseBodyBytes = 10 << 20
+const maxResponseBodyBytes = httplimit.MaxResponseBodyBytes
 
 // maxErrorBodyBytes is how much of a non-200 response body is quoted in the error.
 const maxErrorBodyBytes = 4 << 10

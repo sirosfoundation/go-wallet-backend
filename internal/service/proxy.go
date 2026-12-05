@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 )
 
 // ProxyService handles HTTP proxy requests for the wallet
@@ -58,7 +59,7 @@ func NewProxyService(cfg *config.Config, logger *zap.Logger) *ProxyService {
 }
 
 // maxProxyResponseBytes is the maximum upstream response body size (10 MiB).
-const maxProxyResponseBytes = 10 << 20
+const maxProxyResponseBytes = httplimit.MaxResponseBodyBytes
 
 // binaryExtensionRegex matches common binary file extensions
 var binaryExtensionRegex = regexp.MustCompile(`\.(png|jpe?g|gif|webp|bmp|tiff?|ico)(\?.*)?$`)

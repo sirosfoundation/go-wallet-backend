@@ -44,6 +44,7 @@ import (
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
 )
 
@@ -223,7 +224,7 @@ type cachedEntry struct {
 }
 
 // maxResponseBodyBytes is the maximum HTTP response body size (10 MB).
-const maxResponseBodyBytes = 10 * 1024 * 1024
+const maxResponseBodyBytes = httplimit.MaxResponseBodyBytes
 
 // readLimitedBody reads up to maxResponseBodyBytes from r.
 func readLimitedBody(r io.Reader) ([]byte, error) {
