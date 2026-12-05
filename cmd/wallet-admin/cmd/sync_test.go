@@ -338,6 +338,40 @@ func TestTenantNeedsUpdate(t *testing.T) {
 		}
 	})
 
+	t.Run("trust_config registration_policy_mode", func(t *testing.T) {
+		mode := func(m string) *SyncTrustConfig { return &SyncTrustConfig{RegistrationPolicyMode: &m} }
+		existing := syncTenantResp{ID: "t1", Name: "T1", Enabled: true, TrustConfig: &syncTrustConfigResp{RegistrationPolicyMode: "notify"}}
+		tests := []struct {
+			name       string
+			desired    *SyncTrustConfig
+			wantUpdate bool
+			wantBody   interface{} // nil: member absent from the request body
+		}{
+			{"changed", mode("enforce"), true, "enforce"},
+			{"same", mode("notify"), false, "notify"},
+			{"empty clears", mode(""), true, ""},
+			{"omitted keeps", &SyncTrustConfig{}, false, nil},
+		}
+		for _, tt := range tests {
+			desired := SyncTenant{ID: "t1", Name: "T1", TrustConfig: tt.desired}
+			if got := tenantNeedsUpdate(desired, existing); got != tt.wantUpdate {
+				t.Errorf("%s: tenantNeedsUpdate = %v, want %v", tt.name, got, tt.wantUpdate)
+			}
+			tc := buildTenantRequestBody(desired)["trust_config"].(map[string]interface{})
+			if got, present := tc["registration_policy_mode"]; got != tt.wantBody || present != (tt.wantBody != nil) {
+				t.Errorf("%s: request body registration_policy_mode = %#v (present %v), want %#v", tt.name, got, present, tt.wantBody)
+			}
+		}
+
+		cfg, err := loadSyncConfig(writeTempYAML(t, "tenants:\n  - id: t1\n    name: T1\n    trust_config:\n      registration_policy_mode: \"\"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := cfg.Tenants[0].TrustConfig.RegistrationPolicyMode; m == nil || *m != "" {
+			t.Errorf("explicit empty registration_policy_mode in YAML parsed as %v, want pointer to empty string", m)
+		}
+	})
+
 	t.Run("require_invite changed true to false", func(t *testing.T) {
 		desired := SyncTenant{ID: "t1", Name: "T1", RequireInvite: boolPtr(false)}
 		existing := syncTenantResp{ID: "t1", Name: "T1", Enabled: true, RequireInvite: true}

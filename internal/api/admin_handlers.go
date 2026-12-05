@@ -58,6 +58,9 @@ type TenantRequest struct {
 type TrustConfigRequest struct {
 	TrustTTL *int   `json:"trust_ttl,omitempty"` // seconds
 	PDPURL   string `json:"pdp_url,omitempty"`   // per-tenant AuthZEN PDP URL
+	// RegistrationPolicyMode is off, notify or enforce; "" clears the tenant
+	// setting and an omitted member keeps the stored value.
+	RegistrationPolicyMode *string `json:"registration_policy_mode,omitempty"`
 }
 
 // OIDCProviderConfigRequest represents an OIDC provider in API requests
@@ -97,6 +100,8 @@ type TenantResponse struct {
 type TrustConfigResponse struct {
 	TrustTTL int    `json:"trust_ttl"`         // seconds
 	PDPURL   string `json:"pdp_url,omitempty"` // per-tenant AuthZEN PDP URL
+	// RegistrationPolicyMode is the stored tenant setting (off, notify, enforce).
+	RegistrationPolicyMode string `json:"registration_policy_mode,omitempty"`
 }
 
 // OIDCProviderConfigResponse represents an OIDC provider in API responses
@@ -130,10 +135,11 @@ func tenantToResponse(t *domain.Tenant) *TenantResponse {
 		UpdatedAt:     t.UpdatedAt,
 	}
 	// Include trust config if any non-default values are set
-	if t.TrustConfig.TrustTTL != 0 || t.TrustConfig.PDPURL != "" {
+	if t.TrustConfig.TrustTTL != 0 || t.TrustConfig.PDPURL != "" || t.TrustConfig.RegistrationPolicyMode != "" {
 		resp.TrustConfig = &TrustConfigResponse{
-			TrustTTL: t.TrustConfig.TrustTTL,
-			PDPURL:   t.TrustConfig.PDPURL,
+			TrustTTL:               t.TrustConfig.TrustTTL,
+			PDPURL:                 t.TrustConfig.PDPURL,
+			RegistrationPolicyMode: string(t.TrustConfig.RegistrationPolicyMode),
 		}
 	}
 	// Include OIDC gate config if enabled
@@ -266,6 +272,26 @@ func applyOIDCGateRequest(req *OIDCGateRequest, gate *domain.OIDCGateConfig, all
 	return nil
 }
 
+// applyTrustConfigRequest copies a trust config request onto the tenant's
+// trust config. A nil request changes nothing.
+func applyTrustConfigRequest(req *TrustConfigRequest, tc *domain.TrustConfig) error {
+	if req == nil {
+		return nil
+	}
+	if req.RegistrationPolicyMode != nil {
+		mode, err := domain.ParseRegistrationPolicyMode(*req.RegistrationPolicyMode)
+		if err != nil {
+			return err
+		}
+		tc.RegistrationPolicyMode = mode
+	}
+	if req.TrustTTL != nil {
+		tc.TrustTTL = *req.TrustTTL
+	}
+	tc.PDPURL = req.PDPURL
+	return nil
+}
+
 // validateOIDCIssuerScheme requires HTTPS OIDC issuer URLs (go-wallet-backend#373 /
 // M-1): the issuer is used to construct the discovery, authorization, and
 // token endpoints that the AS's OIDC login flow trusts, so a plaintext
@@ -373,11 +399,9 @@ func (h *AdminHandlers) CreateTenant(c *gin.Context) {
 	}
 
 	// Apply trust config if provided
-	if req.TrustConfig != nil {
-		if req.TrustConfig.TrustTTL != nil {
-			tenant.TrustConfig.TrustTTL = *req.TrustConfig.TrustTTL
-		}
-		tenant.TrustConfig.PDPURL = req.TrustConfig.PDPURL
+	if err := applyTrustConfigRequest(req.TrustConfig, &tenant.TrustConfig); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 
 	// Apply OIDC gate config if provided
@@ -422,7 +446,8 @@ func (h *AdminHandlers) UpdateTenant(c *gin.Context) {
 		return
 	}
 
-	// Update fields
+	// Update a copy, so a request refused below leaves the stored tenant as it is.
+	tenant = tenant.Clone()
 	tenant.Name = req.Name
 	tenant.DisplayName = req.DisplayName
 	if req.Enabled != nil {
@@ -432,11 +457,9 @@ func (h *AdminHandlers) UpdateTenant(c *gin.Context) {
 		tenant.RequireInvite = *req.RequireInvite
 	}
 	// Update trust config if provided
-	if req.TrustConfig != nil {
-		if req.TrustConfig.TrustTTL != nil {
-			tenant.TrustConfig.TrustTTL = *req.TrustConfig.TrustTTL
-		}
-		tenant.TrustConfig.PDPURL = req.TrustConfig.PDPURL
+	if err := applyTrustConfigRequest(req.TrustConfig, &tenant.TrustConfig); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	// Update OIDC gate config if provided
 	if req.OIDCGate != nil {

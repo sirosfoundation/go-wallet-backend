@@ -541,3 +541,23 @@ func TestOIDCGateConfig_Modes(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistrationPolicyMode(t *testing.T) {
+	for _, s := range []string{"", "off", "notify", "enforce"} {
+		m, err := ParseRegistrationPolicyMode(s)
+		if err != nil || string(m) != s {
+			t.Errorf("ParseRegistrationPolicyMode(%q) = %q, %v", s, m, err)
+		}
+		if got := RegistrationPolicyMode(s).Effective(); string(got) != s {
+			t.Errorf("RegistrationPolicyMode(%q).Effective() = %q", s, got)
+		}
+	}
+	for _, s := range []string{"Enforce", "warn", "none", " off"} {
+		if _, err := ParseRegistrationPolicyMode(s); err == nil {
+			t.Errorf("ParseRegistrationPolicyMode(%q) accepted an unknown mode", s)
+		}
+		if got := RegistrationPolicyMode(s).Effective(); got != RegistrationPolicyNotify {
+			t.Errorf("RegistrationPolicyMode(%q).Effective() = %q, want notify", s, got)
+		}
+	}
+}

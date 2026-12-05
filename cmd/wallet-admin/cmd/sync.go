@@ -35,6 +35,9 @@ type SyncTenant struct {
 type SyncTrustConfig struct {
 	PDPURL   string `yaml:"pdp_url,omitempty"`
 	TrustTTL *int   `yaml:"trust_ttl,omitempty"`
+	// RegistrationPolicyMode is off, notify or enforce. Omitted keeps the
+	// tenant's stored value; an empty string clears it.
+	RegistrationPolicyMode *string `yaml:"registration_policy_mode,omitempty"`
 }
 
 // SyncOIDCGate defines OIDC gate configuration for a tenant.
@@ -87,6 +90,8 @@ type syncTenantResp struct {
 type syncTrustConfigResp struct {
 	PDPURL   string `json:"pdp_url,omitempty"`
 	TrustTTL int    `json:"trust_ttl"`
+
+	RegistrationPolicyMode string `json:"registration_policy_mode,omitempty"`
 }
 
 type syncOIDCGateResp struct {
@@ -421,6 +426,9 @@ func tenantNeedsUpdate(desired SyncTenant, existing syncTenantResp) bool {
 		if desired.TrustConfig.TrustTTL != nil && *desired.TrustConfig.TrustTTL != existing.TrustConfig.TrustTTL {
 			return true
 		}
+		if desired.TrustConfig.RegistrationPolicyMode != nil && *desired.TrustConfig.RegistrationPolicyMode != existing.TrustConfig.RegistrationPolicyMode {
+			return true
+		}
 	}
 	// Check OIDC gate config
 	if oidcGateNeedsUpdate(desired.OIDCGate, existing.OIDCGate) {
@@ -524,6 +532,9 @@ func buildTenantRequestBody(t SyncTenant) map[string]interface{} {
 		}
 		if t.TrustConfig.TrustTTL != nil {
 			tc["trust_ttl"] = *t.TrustConfig.TrustTTL
+		}
+		if t.TrustConfig.RegistrationPolicyMode != nil {
+			tc["registration_policy_mode"] = *t.TrustConfig.RegistrationPolicyMode
 		}
 		body["trust_config"] = tc
 	}
