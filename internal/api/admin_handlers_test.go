@@ -452,6 +452,16 @@ func TestAdminHandlers_UpdateTenant(t *testing.T) {
 			t.Errorf("unknown value: status %d, stored mode %q, want 400 and enforce", code, stored())
 		}
 
+		// A request refused for another member leaves the stored value as it is.
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/admin/tenants/update-test", bytes.NewBufferString(
+			`{"id": "update-test", "name": "Refused", "trust_config": {"registration_policy_mode": "off"}, "oidc_gate": {"mode": "bogus"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || stored() != domain.RegistrationPolicyEnforce {
+			t.Errorf("refused update: status %d, stored mode %q, want 400 and enforce", w.Code, stored())
+		}
+
 		// An empty string clears the tenant setting.
 		if code, _ := put(`{"registration_policy_mode": ""}`); code != http.StatusOK || stored() != "" {
 			t.Errorf("clear: status %d, stored mode %q, want 200 and empty", code, stored())

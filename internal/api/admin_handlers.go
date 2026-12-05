@@ -446,7 +446,8 @@ func (h *AdminHandlers) UpdateTenant(c *gin.Context) {
 		return
 	}
 
-	// Update fields
+	// Update a copy, so a request refused below leaves the stored tenant as it is.
+	tenant = tenant.Clone()
 	tenant.Name = req.Name
 	tenant.DisplayName = req.DisplayName
 	if req.Enabled != nil {
