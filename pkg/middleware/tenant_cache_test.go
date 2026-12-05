@@ -18,6 +18,7 @@ import (
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
+	"github.com/sirosfoundation/go-wallet-backend/internal/tokengate"
 )
 
 // countingTenantLookup counts GetByID calls. It answers with lookup when set,
@@ -266,7 +267,7 @@ func TestTokenAuthMiddleware_CachedTenantLookup(t *testing.T) {
 	r := gin.New()
 	for _, path := range []string{"/a", "/b"} {
 		g := r.Group(path)
-		g.Use(TokenAuthMiddleware(v, cache, nil, zap.NewNop()))
+		g.Use(TokenAuthMiddleware(v, cache, nil, tokengate.NoUserRecords{}, zap.NewNop()))
 		g.GET("", func(c *gin.Context) {
 			tenant, _ := GetTenant(c)
 			tenant.Enabled = false // a handler's change stays in its own request
