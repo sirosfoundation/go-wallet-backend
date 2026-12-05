@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
 )
 
@@ -111,6 +112,27 @@ func fetchIssuerMetadata(ctx context.Context, issuerURL string, client *http.Cli
 	return nil, fmt.Errorf("no metadata URL candidates")
 }
 
+// maxResponseBodyBytes is the maximum metadata response body size (10 MiB).
+const maxResponseBodyBytes = httplimit.MaxResponseBodyBytes
+
+// maxErrorBodyBytes is how much of a non-200 response body is quoted in the error.
+const maxErrorBodyBytes = 4 << 10
+
+// decodeJSONBody decodes a JSON response body of at most maxResponseBodyBytes
+// into v.
+func decodeJSONBody(r io.Reader, v interface{}) error {
+	lr := &io.LimitedReader{R: r, N: maxResponseBodyBytes + 1}
+	err := json.NewDecoder(lr).Decode(v)
+	if err == nil {
+		// The decoder stops after the first value; count what follows it too.
+		_, err = io.Copy(io.Discard, lr)
+	}
+	if lr.N <= 0 {
+		return fmt.Errorf("response body exceeds maximum size of %d bytes", maxResponseBodyBytes)
+	}
+	return err
+}
+
 func fetchIssuerMetadataFrom(ctx context.Context, wellKnownURL string, client *http.Client) (*IssuerMetadata, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnownURL, nil)
 	if err != nil {
@@ -126,12 +148,12 @@ func fetchIssuerMetadataFrom(ctx context.Context, wellKnownURL string, client *h
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return nil, resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
 	var metadata IssuerMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
+	if err := decodeJSONBody(resp.Body, &metadata); err != nil {
 		return nil, resp.StatusCode, fmt.Errorf("decoding response: %w", err)
 	}
 
@@ -154,12 +176,12 @@ func fetchIACACertificates(ctx context.Context, iacasURL string, client *http.Cl
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
 	var iacasResp IACAsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&iacasResp); err != nil {
+	if err := decodeJSONBody(resp.Body, &iacasResp); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 
