@@ -38,6 +38,9 @@ type responseEncryption struct {
 	// JWK is the client's public response-encryption JWK, validated and
 	// normalised by the engine. Empty until the client has answered.
 	JWK json.RawMessage
+	// CredentialConfigurationID is the configuration this negotiation is for,
+	// relayed to the client on every key and decrypt request of it.
+	CredentialConfigurationID string
 }
 
 // withJWK returns a copy carrying the client's key.
@@ -67,13 +70,13 @@ func (h *OID4VCIHandler) negotiateResponseEncryption(metadata *IssuerMetadata, c
 	seedAdvertised, seedErr := secretSeedAdvertised(config)
 	if seedErr != nil {
 		h.Logger.Warn("rejecting issuer metadata", zap.Error(seedErr))
-		_ = h.Error(StepRequestingCredential, ErrCodeCredentialError, "Issuer advertised malformed secret seed metadata")
+		h.issuanceFailure(StepRequestingCredential, ErrCodeCredentialError, "Issuer advertised malformed secret seed metadata")
 		return nil, seedErr
 	}
 	refuseSeed := func(msg string) (*responseEncryption, error) {
 		err := errors.New(msg)
 		h.Logger.Warn("rejecting credential request", zap.Error(err))
-		_ = h.Error(StepRequestingCredential, ErrCodeCredentialError, "Issuer cannot deliver the secret seed over an encrypted response")
+		h.issuanceFailure(StepRequestingCredential, ErrCodeCredentialError, "Issuer cannot deliver the secret seed over an encrypted response")
 		return nil, err
 	}
 
@@ -188,7 +191,11 @@ func (h *OID4VCIHandler) relayEncryptedResponse(ctx context.Context, jwe string,
 	if !isCompactJWE(jwe) {
 		return nil, errors.New("issuer returned a malformed encrypted credential response")
 	}
-	resp, err := h.RequestSign(ctx, SignActionDecryptCredentialResponse, SignRequestParams{JWE: jwe, Deferred: &deferred})
+	resp, err := h.RequestSign(ctx, SignActionDecryptCredentialResponse, SignRequestParams{
+		JWE:                       jwe,
+		Deferred:                  &deferred,
+		CredentialConfigurationID: enc.CredentialConfigurationID,
+	})
 	if err != nil {
 		// RequestSign turns a client-reported failure into a SignError; its text is
 		// the client's and is neither logged nor relayed.

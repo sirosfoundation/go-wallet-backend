@@ -543,7 +543,15 @@ func (h *Handlers) GetPrivateData(c *gin.Context) {
 		return
 	}
 
-	data, etag, err := h.services.User.GetPrivateData(c.Request.Context(), domain.UserIDFromString(userID))
+	// Check If-None-Match for conditional GET
+	ifNoneMatch := c.GetHeader("If-None-Match")
+	if ifNoneMatch == "" {
+		ifNoneMatch = c.GetHeader("X-Private-Data-If-None-Match")
+	}
+
+	// A conditional GET that matches the stored ETag is answered without
+	// loading the blob.
+	data, etag, notModified, err := h.services.User.GetPrivateDataIfNoneMatch(c.Request.Context(), domain.UserIDFromString(userID), ifNoneMatch)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			c.JSON(404, gin.H{"error": "User not found"})
@@ -554,15 +562,9 @@ func (h *Handlers) GetPrivateData(c *gin.Context) {
 		return
 	}
 
-	// Check If-None-Match for conditional GET
-	ifNoneMatch := c.GetHeader("If-None-Match")
-	if ifNoneMatch == "" {
-		ifNoneMatch = c.GetHeader("X-Private-Data-If-None-Match")
-	}
-
 	// etag is never empty (the service computes it for legacy records), but
 	// guard anyway so a missing header can never yield a body-less 304.
-	if etag != "" && ifNoneMatch == etag {
+	if notModified || (etag != "" && ifNoneMatch == etag) {
 		c.Header("X-Private-Data-ETag", etag)
 		c.Status(304)
 		return
@@ -570,6 +572,16 @@ func (h *Handlers) GetPrivateData(c *gin.Context) {
 
 	c.Header("X-Private-Data-ETag", etag)
 	c.JSON(200, gin.H{"privateData": taggedbinary.TaggedBytes(data)})
+}
+
+// respondPrivateDataOwnership writes the HTTP 422 response for a refused
+// private-data container and reports whether err was such a refusal.
+func respondPrivateDataOwnership(c *gin.Context, err error) bool {
+	if !errors.Is(err, service.ErrPrivateDataOwnership) {
+		return false
+	}
+	c.JSON(http.StatusUnprocessableEntity, gin.H{"error": service.PrivateDataOwnershipErrorCode})
+	return true
 }
 
 // respondStorageUnavailable maps transient user-store failures to non-500
@@ -630,6 +642,9 @@ func (h *Handlers) UpdatePrivateData(c *gin.Context) {
 		}
 		if errors.Is(err, storage.ErrNotFound) {
 			c.JSON(404, gin.H{"error": "User not found"})
+			return
+		}
+		if respondPrivateDataOwnership(c, err) {
 			return
 		}
 		if errors.Is(err, service.ErrPrivateDataConflict) {
@@ -803,7 +818,7 @@ func (h *Handlers) GetAccountInfo(c *gin.Context) {
 		return
 	}
 
-	user, err := h.services.User.GetUserByID(c.Request.Context(), domain.UserIDFromString(userID))
+	user, err := h.services.User.GetUserWithoutPrivateData(c.Request.Context(), domain.UserIDFromString(userID))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			c.JSON(403, gin.H{})
@@ -897,9 +912,10 @@ func (h *Handlers) StartAddWebAuthnCredential(c *gin.Context) {
 		return
 	}
 
-	resp, err := h.services.WebAuthn.BeginAddCredential(c.Request.Context(), domain.UserIDFromString(userID))
+	tenantID, _ := h.getTenantID(c)
+	resp, err := h.services.WebAuthn.BeginAddCredential(c.Request.Context(), domain.UserIDFromString(userID), tenantID)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, service.ErrTenantAccessDenied) {
 			c.JSON(403, gin.H{})
 			return
 		}
@@ -933,9 +949,11 @@ func (h *Handlers) FinishAddWebAuthnCredential(c *gin.Context) {
 	// Get If-Match header for private data
 	ifMatch := c.GetHeader("X-Private-Data-If-Match")
 
+	tenantID, _ := h.getTenantID(c)
 	resp, err := h.services.WebAuthn.FinishAddCredential(
 		c.Request.Context(),
 		domain.UserIDFromString(userID),
+		tenantID,
 		&req,
 		ifMatch,
 	)
@@ -945,6 +963,7 @@ func (h *Handlers) FinishAddWebAuthnCredential(c *gin.Context) {
 		}
 		h.logger.Error("Failed to finish adding credential", zap.Error(err))
 		switch {
+		case respondPrivateDataOwnership(c, err):
 		case respondStorageUnavailable(c, err):
 		case errors.Is(err, service.ErrChallengeNotFound):
 			c.JSON(404, gin.H{})
@@ -952,13 +971,14 @@ func (h *Handlers) FinishAddWebAuthnCredential(c *gin.Context) {
 			c.JSON(404, gin.H{})
 		case errors.Is(err, service.ErrVerificationFailed):
 			c.JSON(400, gin.H{"error": "Registration response could not be verified"})
+		case errors.Is(err, service.ErrTenantAccessDenied):
+			c.JSON(403, gin.H{})
 		case errors.Is(err, service.ErrAAGUIDBlacklisted):
 			c.JSON(403, gin.H{"error": "Authenticator not allowed"})
 		case errors.Is(err, service.ErrPrivateDataConflict):
 			// Get current ETag
-			user, _ := h.services.User.GetUserByID(c.Request.Context(), domain.UserIDFromString(userID))
-			if user != nil {
-				c.Header("X-Private-Data-ETag", user.PrivateDataETag)
+			if etag, err := h.services.User.GetPrivateDataETag(c.Request.Context(), domain.UserIDFromString(userID)); err == nil {
+				c.Header("X-Private-Data-ETag", etag)
 			}
 			c.Status(412)
 			return
@@ -988,9 +1008,10 @@ func (h *Handlers) DeleteWebAuthnCredential(c *gin.Context) {
 		return
 	}
 
-	// An empty body is allowed and means "do not change private data".
-	// A non-empty body that fails to parse is rejected rather than treated
-	// as empty, so malformed input can never wipe private data.
+	// A request without privateData is refused (422) rather than keeping the
+	// old container, which still lists the deleted passkey. An empty body is
+	// read as "no privateData"; a non-empty body that does not parse is a 400,
+	// never treated as empty.
 	var req struct {
 		PrivateData *taggedbinary.TaggedBytes `json:"privateData"`
 	}
@@ -1006,7 +1027,7 @@ func (h *Handlers) DeleteWebAuthnCredential(c *gin.Context) {
 		}
 	}
 	var privateData []byte
-	// null, absent and an empty value ({"$b64u":""}) all mean "keep".
+	// null, absent and an empty value ({"$b64u":""}) all mean "no privateData".
 	if req.PrivateData != nil && len(*req.PrivateData) > 0 {
 		privateData = []byte(*req.PrivateData)
 	}
@@ -1032,7 +1053,7 @@ func (h *Handlers) DeleteWebAuthnCredential(c *gin.Context) {
 			c.JSON(409, gin.H{"error": "Cannot delete last credential"})
 			return
 		}
-		if respondStorageUnavailable(c, err) {
+		if respondPrivateDataOwnership(c, err) || respondStorageUnavailable(c, err) {
 			return
 		}
 		if errors.Is(err, service.ErrPrivateDataConflict) {
