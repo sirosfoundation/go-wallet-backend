@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
+	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 )
 
 // stepUpUser is a registered user with a virtual authenticator holding its passkey.
@@ -418,6 +419,55 @@ func TestEnrollment_AccountWithoutPasskeyNeedsNoAuthorization(t *testing.T) {
 	assert.Nil(t, e.begin.Authorization)
 	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	require.NoError(t, err)
+}
+
+// racingUserStore runs before ahead of the next Modify, standing in for a
+// concurrent writer that lands between a caller's read and its write.
+type racingUserStore struct {
+	storage.UserStore
+	before func()
+}
+
+func (r *racingUserStore) Modify(ctx context.Context, id domain.UserID, fn storage.UserModifier) (*domain.User, error) {
+	if before := r.before; before != nil {
+		r.before = nil
+		before()
+	}
+	return r.UserStore.Modify(ctx, id, fn)
+}
+
+type racingStore struct {
+	storage.Store
+	users *racingUserStore
+}
+
+func (r racingStore) Users() storage.UserStore { return r.users }
+
+// Two first enrolments admitted without authorization on an account with no
+// passkey: the one that writes second finds a passkey and is refused.
+func TestEnrollment_ConcurrentFirstPasskeyNeedsAuthorization(t *testing.T) {
+	setup := newTestVirtualWebAuthnSetup(t)
+	requireEnrollmentAuthorization(setup)
+	alice := registerStepUpUser(t, setup, "Alice")
+	_, err := setup.store.Users().Modify(setup.ctx, alice.id, func(u *domain.User) error {
+		u.WebauthnCredentials = nil
+		return nil
+	})
+	require.NoError(t, err)
+
+	first, second := beginEnrol(t, setup, alice), beginEnrol(t, setup, alice)
+	require.Nil(t, second.begin.Authorization)
+
+	users := &racingUserStore{UserStore: setup.store.Users()}
+	users.before = func() {
+		_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, "", first.finish, "")
+		require.NoError(t, err)
+	}
+	setup.service.store = racingStore{Store: setup.store, users: users}
+
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", second.finish, "")
+	assert.ErrorIs(t, err, ErrEnrollmentAuthorizationRequired)
+	assert.Equal(t, 1, credentialCount(t, setup, alice), "only the first enrolment's passkey is on the account")
 }
 
 // A passkey whose enrolment an existing passkey authorised can authorise a deletion.

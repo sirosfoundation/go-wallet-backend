@@ -1789,6 +1789,9 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 		return nil, ErrTenantAccessDenied
 	}
 
+	// An account with no passkey enrols its first one without authorization.
+	// That holds only while it still has none when the passkey is written.
+	firstPasskey := s.enrollmentAuthorizationRequired() && len(user.WebauthnCredentials) == 0
 	user, err = s.authorizeEnrollment(ctx, user, userID, challenge, req.Authorization)
 	if err != nil {
 		return nil, err
@@ -1880,6 +1883,11 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 		if err := refuseIfCutOff(ctx, u); err != nil {
 			return err
 		}
+		// A passkey that reached the account since the unauthorized first
+		// enrolment was admitted must authorize this one.
+		if firstPasskey && len(u.WebauthnCredentials) > 0 {
+			return ErrEnrollmentAuthorizationRequired
+		}
 		if len(req.PrivateData) > 0 && ifMatch != "" && ifMatch != u.EffectivePrivateDataETag() {
 			return ErrPrivateDataConflict
 		}
@@ -1896,7 +1904,8 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrPrivateDataConflict) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, ErrPrivateDataOwnership) {
+		if errors.Is(err, ErrPrivateDataConflict) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, ErrPrivateDataOwnership) ||
+			errors.Is(err, ErrEnrollmentAuthorizationRequired) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("failed to update user: %w", err)
