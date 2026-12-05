@@ -224,7 +224,7 @@ func setupRoutes(r *gin.Engine, h *api.Handlers, th *TestHarness, logger *zap.Lo
 	// Passkey routes: the production registration, shared with ASModule.RegisterRoutes.
 	passkeyHandlers := as.NewPasskeyHandlers(th.Services.WebAuthn, as.NewMemorySessionStore(),
 		&config.ASConfig{DefaultMaxTAC: "rwl", SessionTTL: time.Hour, InsecureCookies: true}, logger)
-	as.RegisterPasskeyRoutes(r.Group("/auth"), store, passkeyHandlers,
+	as.RegisterPasskeyRoutes(r.Group("/auth"), store.Tenants(), passkeyHandlers,
 		middleware.NewValidatorCache(nil, logger), func(c *gin.Context) { c.Next() }, logger)
 
 	// Session routes (authenticated)

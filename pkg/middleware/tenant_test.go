@@ -81,7 +81,7 @@ func TestTenantHeaderMiddleware(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			router := gin.New()
-			router.Use(TenantHeaderMiddleware(store))
+			router.Use(TenantHeaderMiddleware(store.Tenants()))
 
 			var contextTenantID domain.TenantID
 			var contextTenant *domain.Tenant

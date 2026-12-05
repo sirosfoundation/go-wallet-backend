@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/sha256"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -206,6 +207,70 @@ type Tenant struct {
 // TableName specifies the table name for GORM
 func (Tenant) TableName() string {
 	return "tenants"
+}
+
+// Clone returns a deep copy of the tenant: the OIDC provider configs and the
+// required-claims map are copied, so the copy shares no mutable state with t.
+func (t *Tenant) Clone() *Tenant {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	if t.OIDCGate.RegistrationOP != nil {
+		op := *t.OIDCGate.RegistrationOP
+		c.OIDCGate.RegistrationOP = &op
+	}
+	if t.OIDCGate.LoginOP != nil {
+		op := *t.OIDCGate.LoginOP
+		c.OIDCGate.LoginOP = &op
+	}
+	c.OIDCGate.RequiredClaims, _ = cloneClaimValue(reflect.ValueOf(t.OIDCGate.RequiredClaims)).Interface().(map[string]interface{})
+	return &c
+}
+
+// cloneClaimValue copies the maps, slices and structs of a decoded JSON/BSON
+// value (including named types such as the BSON driver's array and document
+// types), recursively.
+// Other values are returned as they are.
+func cloneClaimValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.New(v.Type()).Elem()
+		c.Set(cloneClaimValue(v.Elem()))
+		return c
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			c.SetMapIndex(it.Key(), cloneClaimValue(it.Value()))
+		}
+		return c
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := range v.Len() {
+			c.Index(i).Set(cloneClaimValue(v.Index(i)))
+		}
+		return c
+	case reflect.Struct:
+		// A BSON document decodes to a slice of key/value structs.
+		c := reflect.New(v.Type()).Elem()
+		c.Set(v)
+		for i := range c.NumField() {
+			if f := c.Field(i); f.CanSet() {
+				f.Set(cloneClaimValue(v.Field(i)))
+			}
+		}
+		return c
+	}
+	return v
 }
 
 // UserTenantMembership represents a user's membership in a tenant
