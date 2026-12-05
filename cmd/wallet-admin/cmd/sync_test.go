@@ -338,6 +338,21 @@ func TestTenantNeedsUpdate(t *testing.T) {
 		}
 	})
 
+	t.Run("trust_config registration_policy_mode changed", func(t *testing.T) {
+		desired := SyncTenant{ID: "t1", Name: "T1", TrustConfig: &SyncTrustConfig{RegistrationPolicyMode: "enforce"}}
+		existing := syncTenantResp{ID: "t1", Name: "T1", Enabled: true, TrustConfig: &syncTrustConfigResp{RegistrationPolicyMode: "notify"}}
+		if !tenantNeedsUpdate(desired, existing) {
+			t.Error("expected update needed for registration_policy_mode change")
+		}
+		existing.TrustConfig.RegistrationPolicyMode = "enforce"
+		if tenantNeedsUpdate(desired, existing) {
+			t.Error("expected no update when registration_policy_mode matches")
+		}
+		if got := buildTenantRequestBody(desired)["trust_config"].(map[string]interface{})["registration_policy_mode"]; got != "enforce" {
+			t.Errorf("request body registration_policy_mode = %v, want enforce", got)
+		}
+	})
+
 	t.Run("require_invite changed true to false", func(t *testing.T) {
 		desired := SyncTenant{ID: "t1", Name: "T1", RequireInvite: boolPtr(false)}
 		existing := syncTenantResp{ID: "t1", Name: "T1", Enabled: true, RequireInvite: true}
