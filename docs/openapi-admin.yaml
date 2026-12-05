@@ -1417,9 +1417,10 @@ components:
             registration certificate (WRPRC) covers, or presents none: `off`
             performs no check, `notify` reports findings to the user, `enforce`
             refuses the request. The engine applies the stricter of this value
-            and its deployment setting. The value reaches the engine as
-            `context.registration_policy_mode` in the `/v1/evaluate` response
-            of a `credential-verifier` evaluation.
+            and its deployment setting. The value reaches the engine as the
+            `registration_policy_mode` claim of the tenant's access tokens and
+            as `context.registration_policy_mode` in the `/v1/evaluate`
+            response of a `credential-verifier` evaluation.
             An empty string clears the tenant setting; an omitted member keeps
             the stored value.
           example: "enforce"
