@@ -1180,9 +1180,13 @@ func TestReconcileUser_DataStillPresentAfterANilCascadeIsNotReportedErased(t *te
 func TestReconcileUser_RevokedInOneTenantWinsOverSuspendedInAnother(t *testing.T) {
 	svc, store, userID, holder := twoTenantFixture(t)
 	ctx := context.Background()
-	revokeSilently(t, store, userID)
-	// tenant B also holds a legacy suspended instance
+	// revoked in tenant A, only a legacy suspended instance in tenant B
+	require.NoError(t, store.WalletInstances().UpdateStatus(ctx, "inst-"+string(tenantA), tenantA, domain.InstanceStatusRevoked, "seed"))
+	require.NoError(t, store.WalletInstances().Delete(ctx, "inst-"+string(tenantB)))
 	seedRawInstance(t, store, tenantB, "inst-suspended", userID, "", domain.InstanceStatusLegacySuspended)
+	insts, err := store.WalletInstances().GetAllByUser(ctx, userID)
+	require.NoError(t, err)
+	require.Len(t, insts, 2)
 
 	out, err := svc.ReconcileUser(ctx, userID, inTheFuture())
 	require.NoError(t, err)
