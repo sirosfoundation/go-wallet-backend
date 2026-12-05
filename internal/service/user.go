@@ -198,6 +198,11 @@ func (s *UserService) Register(ctx context.Context, req *domain.RegisterRequest)
 
 	// Compute private data ETag
 	if len(user.PrivateData) > 0 {
+		// A user created here has no registered credentials, so a container
+		// cannot belong to it.
+		if err := validatePrivateDataOwnership(s.logger, user.UUID, user.WebauthnCredentials, user.PrivateData); err != nil {
+			return nil, err
+		}
 		user.PrivateDataETag = domain.ComputePrivateDataETag(user.PrivateData)
 	}
 
@@ -213,6 +218,35 @@ func (s *UserService) Register(ctx context.Context, req *domain.RegisterRequest)
 // GetUserByID retrieves a user by ID
 func (s *UserService) GetUserByID(ctx context.Context, id domain.UserID) (*domain.User, error) {
 	return s.store.Users().GetByID(ctx, id)
+}
+
+// GetUserWithoutPrivateData retrieves a user without loading the private
+// data blob. The result is a read-only view.
+func (s *UserService) GetUserWithoutPrivateData(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	return s.store.Users().GetByIDWithoutPrivateData(ctx, id)
+}
+
+// GetPrivateDataETag returns the user's stored private data ETag without
+// loading the blob. It is empty for a record stored without one.
+func (s *UserService) GetPrivateDataETag(ctx context.Context, userID domain.UserID) (string, error) {
+	return s.store.Users().GetPrivateDataETag(ctx, userID)
+}
+
+// GetPrivateDataIfNoneMatch is GetPrivateData for a conditional read. When
+// ifNoneMatch equals the stored ETag it reports notModified and returns the
+// ETag without loading the blob.
+func (s *UserService) GetPrivateDataIfNoneMatch(ctx context.Context, userID domain.UserID, ifNoneMatch string) (data []byte, etag string, notModified bool, err error) {
+	if ifNoneMatch != "" {
+		stored, err := s.store.Users().GetPrivateDataETag(ctx, userID)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if stored != "" && stored == ifNoneMatch {
+			return nil, stored, true, nil
+		}
+	}
+	data, etag, err = s.GetPrivateData(ctx, userID)
+	return data, etag, false, err
 }
 
 // GetPrivateData retrieves user's private data
@@ -256,6 +290,11 @@ func (s *UserService) UpdatePrivateData(ctx context.Context, userID domain.UserI
 			conflictETag = u.EffectivePrivateDataETag()
 			return ErrPrivateDataConflict
 		}
+		// The container must belong to this user. Checked inside the callback
+		// so it and the write see the same record.
+		if err := validatePrivateDataOwnership(s.logger, userID, u.WebauthnCredentials, data); err != nil {
+			return err
+		}
 		u.UpdatePrivateData(data)
 		return nil
 	})
@@ -263,7 +302,7 @@ func (s *UserService) UpdatePrivateData(ctx context.Context, userID domain.UserI
 		if errors.Is(err, ErrPrivateDataConflict) {
 			return conflictETag, err
 		}
-		if errors.Is(err, storage.ErrNotFound) {
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, ErrPrivateDataOwnership) {
 			return "", err
 		}
 		return "", fmt.Errorf("failed to update user: %w", err)
@@ -707,9 +746,13 @@ func (s *UserService) deleteWalletInstances(ctx context.Context, userID domain.U
 	return errs
 }
 
-// DeleteWebAuthnCredential deletes a WebAuthn credential.
-// If privateData is nil, the stored private data is left untouched;
-// otherwise it is replaced (subject to ifMatch) in the same atomic write.
+// DeleteWebAuthnCredential deletes a WebAuthn credential and replaces the
+// private data (subject to ifMatch) in the same atomic write. privateData is
+// required: it must be a valid container in which at least one prfKeys entry
+// matches a credential that remains after the deletion, otherwise
+// ErrPrivateDataOwnership is returned. Other entries are tolerated, so a
+// container that still lists the deleted credential is accepted; removing that
+// entry is the client's job, not checked here.
 func (s *UserService) DeleteWebAuthnCredential(ctx context.Context, userID domain.UserID, credentialID string, privateData []byte, ifMatch string) (string, error) {
 	var conflictETag string
 	stored, err := s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
@@ -741,17 +784,24 @@ func (s *UserService) DeleteWebAuthnCredential(ctx context.Context, userID domai
 			return storage.ErrNotFound
 		}
 
-		u.WebauthnCredentials = newCredentials
-		if privateData != nil {
-			u.UpdatePrivateData(privateData)
+		// The container must belong to this user: at least one prfKeys entry
+		// has to match a credential that remains after the deletion. A missing
+		// container is refused rather than keeping the old one, which always
+		// lists the deleted passkey. The check runs inside the callback so it
+		// and the write see the same record.
+		if err := validatePrivateDataOwnership(s.logger, userID, newCredentials, privateData); err != nil {
+			return err
 		}
+
+		u.WebauthnCredentials = newCredentials
+		u.UpdatePrivateData(privateData)
 		return nil
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrPrivateDataConflict):
 			return conflictETag, err
-		case errors.Is(err, ErrLastWebAuthnCredential), errors.Is(err, storage.ErrNotFound):
+		case errors.Is(err, ErrLastWebAuthnCredential), errors.Is(err, storage.ErrNotFound), errors.Is(err, ErrPrivateDataOwnership):
 			return "", err
 		}
 		return "", fmt.Errorf("failed to update user: %w", err)

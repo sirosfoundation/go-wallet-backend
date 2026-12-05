@@ -282,7 +282,7 @@ type enrolment struct {
 // registration ceremony with a new passkey; it sets no authorisation.
 func beginEnrol(t *testing.T, setup *testVirtualWebAuthnSetup, u *stepUpUser) *enrolment {
 	t.Helper()
-	begin, err := setup.service.BeginAddCredential(setup.ctx, u.id)
+	begin, err := setup.service.BeginAddCredential(setup.ctx, u.id, "")
 	require.NoError(t, err)
 	optsJSON, err := json.Marshal(begin.CreateOptions)
 	require.NoError(t, err)
@@ -319,7 +319,7 @@ func enrollPasskey(t *testing.T, setup *testVirtualWebAuthnSetup, u *stepUpUser)
 	t.Helper()
 	e := beginEnrol(t, setup, u)
 	e.authorizeWith(t, setup, u)
-	_, err := setup.service.FinishAddCredential(setup.ctx, u.id, e.finish, "")
+	_, err := setup.service.FinishAddCredential(setup.ctx, u.id, "", e.finish, "")
 	require.NoError(t, err)
 	return e.passkey
 }
@@ -340,14 +340,14 @@ func TestEnrollment_StolenTokenCannotEnrolThenDeleteAccount(t *testing.T) {
 
 	e := beginEnrol(t, setup, alice)
 	require.NotNil(t, e.begin.Authorization, "an account with a passkey asks for authorisation")
-	_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	assert.ErrorIs(t, err, ErrEnrollmentAuthorizationRequired)
 	assert.Equal(t, 1, credentialCount(t, setup, alice))
 
 	// Nor can the attacker satisfy it with their own key.
 	e = beginEnrol(t, setup, alice)
 	e.authorizeWith(t, setup, e.passkey)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	assert.ErrorIs(t, err, ErrEnrollmentAuthorizationFailed)
 	assert.Equal(t, 1, credentialCount(t, setup, alice))
 
@@ -377,16 +377,16 @@ func TestEnrollment_AssertionForAnotherChallengeRefused(t *testing.T) {
 	su, err := setup.service.BeginDeleteAccountStepUp(setup.ctx, alice.id)
 	require.NoError(t, err)
 	e.finish.Authorization = alice.assertFor(t, setup, su)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	assert.ErrorIs(t, err, ErrEnrollmentAuthorizationFailed)
 	assert.Equal(t, 1, credentialCount(t, setup, alice))
 
 	// The enrolment challenge is consumed by the refusal.
 	e2 := beginEnrol(t, setup, alice)
 	e2.authorizeWith(t, setup, alice)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e2.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e2.finish, "")
 	require.NoError(t, err)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e2.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e2.finish, "")
 	assert.ErrorIs(t, err, ErrChallengeNotFound)
 }
 
@@ -398,7 +398,7 @@ func TestEnrollment_OtherUsersPasskeyCannotAuthorise(t *testing.T) {
 
 	e := beginEnrol(t, setup, alice)
 	e.authorizeWith(t, setup, bob)
-	_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	assert.ErrorIs(t, err, ErrEnrollmentAuthorizationFailed)
 	assert.Equal(t, 1, credentialCount(t, setup, alice))
 }
@@ -416,7 +416,7 @@ func TestEnrollment_AccountWithoutPasskeyNeedsNoAuthorization(t *testing.T) {
 
 	e := beginEnrol(t, setup, alice)
 	assert.Nil(t, e.begin.Authorization)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	require.NoError(t, err)
 }
 
@@ -451,7 +451,7 @@ func TestEnrollment_KeepsTheAuthorisingPasskeysCounterAndCloneWarning(t *testing
 	alice.credential.Counter = 3
 	e := beginEnrol(t, setup, alice)
 	e.authorizeWith(t, setup, alice)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	require.NoError(t, err)
 
 	user, err := setup.store.Users().GetByID(setup.ctx, alice.id)
@@ -477,14 +477,14 @@ func TestEnrollment_FlagOffBehavesAsBefore(t *testing.T) {
 
 	e := beginEnrol(t, setup, alice)
 	assert.Nil(t, e.begin.Authorization, "no authorisation options with the flag off")
-	_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err := setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	require.NoError(t, err)
 	assert.Equal(t, 2, credentialCount(t, setup, alice))
 
 	// A garbage authorisation is ignored, not refused.
 	e = beginEnrol(t, setup, alice)
 	e.finish.Authorization = json.RawMessage(`{"garbage":true}`)
-	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, e.finish, "")
+	_, err = setup.service.FinishAddCredential(setup.ctx, alice.id, "", e.finish, "")
 	require.NoError(t, err)
 	assert.Equal(t, 3, credentialCount(t, setup, alice))
 }

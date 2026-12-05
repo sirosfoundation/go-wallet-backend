@@ -47,6 +47,9 @@ type ASModule struct {
 	// OIDCGateMiddleware, wired identically in internal/server/providers.go).
 	store          storage.Store
 	validatorCache *middleware.ValidatorCache
+	// tenants, when set, is the tenant lookup of the tenant-header middleware
+	// in place of the store's own (see SetTenantLookup).
+	tenants middleware.TenantLookup
 	// cancel stops the module's background goroutines (session cleanup).
 	cancel context.CancelFunc
 	// gateLimit, when set, rate limits token-bearing requests to the passkey
@@ -157,6 +160,10 @@ func (m *ASModule) SetOIDCGateRateLimiter(l *middleware.OIDCGateRateLimiter) {
 	}
 }
 
+// SetTenantLookup sets the tenant lookup of the passkey routes, so a
+// co-located backend can share its cached lookup. Call it before RegisterRoutes.
+func (m *ASModule) SetTenantLookup(t middleware.TenantLookup) { m.tenants = t }
+
 // gateLimitMiddleware returns the installed limiter, or a pass-through.
 func (m *ASModule) gateLimitMiddleware() gin.HandlerFunc {
 	if m.gateLimit != nil {
@@ -171,7 +178,11 @@ func (m *ASModule) RegisterRoutes(auth *gin.RouterGroup) {
 	// JWKS endpoint (public, no auth).
 	RegisterJWKSRoute(auth.Group(""), m.KeyManager)
 
-	RegisterPasskeyRoutes(auth, m.store, m.PasskeyHandler, m.validatorCache, m.gateLimitMiddleware(), m.Logger)
+	tenants := m.tenants
+	if tenants == nil {
+		tenants = m.store.Tenants()
+	}
+	RegisterPasskeyRoutes(auth, tenants, m.PasskeyHandler, m.validatorCache, m.gateLimitMiddleware(), m.Logger)
 
 	// OIDC authentication (public, no auth — redirects to IdP).
 	oidcGroup := auth.Group("/oidc")
@@ -199,10 +210,10 @@ func (m *ASModule) RegisterRoutes(auth *gin.RouterGroup) {
 
 // RegisterPasskeyRoutes mounts the /passkey routes on the AS group: tenant-scoped from the validated
 // X-Tenant-ID header (never the body, #374), session-mode gated, with the OIDC registration and login gates.
-func RegisterPasskeyRoutes(auth *gin.RouterGroup, store storage.Store, h *PasskeyHandlers,
+func RegisterPasskeyRoutes(auth *gin.RouterGroup, tenants middleware.TenantLookup, h *PasskeyHandlers,
 	validators *middleware.ValidatorCache, gateLimit gin.HandlerFunc, logger *zap.Logger) {
 	passkey := auth.Group("/passkey")
-	passkey.Use(middleware.TenantHeaderMiddleware(store))
+	passkey.Use(middleware.TenantHeaderMiddleware(tenants))
 	{
 		registration := passkey.Group("")
 		registration.Use(gateLimit, sessionModeGate(), middleware.OIDCGateMiddleware(validators, middleware.GateTypeRegistration, logger))

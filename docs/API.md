@@ -73,6 +73,37 @@ Passwordless WebAuthn registration. Send `X-Token-Mode: session` (and `X-Tenant-
 `begin` returns `{"challengeId", "createOptions": {"publicKey": {...}}}`; `finish` takes
 `{"challengeId", "credential": {...}, "displayName", "privateData"}` and, on success, creates an
 AS session (cookie) and returns `{"uuid", "displayName", "tenantId", "tenantDisplayName"}`.
+A non-empty `privateData` is subject to the ownership check described under
+[Private data ownership](#private-data-ownership); a refusal is HTTP 422 and creates no account.
+
+#### Private data ownership
+
+Every endpoint that writes a user's private data validates the container before storing it:
+`POST /user/session/private-data`, `POST /user/session/webauthn/credential/:id/delete` (the
+`privateData` in the body), `POST /user/session/webauthn/register-finish` (the optional
+`privateData`, checked against the credential list including the newly added credential) and
+`POST /auth/passkey/register/finish`.
+
+The container is the privatedata-spec JSON `{mainKey, prfKeys[], jwe}` in which every
+`prfKeys[].credentialId` is tagged binary (`{"$b64u": "..."}`). Credential IDs are compared as
+raw bytes: the container's value (base64url, padded or not) is matched against each stored
+credential's `CredentialID` bytes and against its stored ID text decoded as url-safe or standard
+base64, padded or not, so accounts that stored the ID in another encoding still match. The
+write is accepted when at least one `credentialId` is among the user's registered WebAuthn credentials (for credential deletion: among the credentials
+that remain). It is refused when:
+
+- no `credentialId` matches a registered credential;
+- `prfKeys` is empty;
+- `jwe` is missing, null, not a string, or not a compact JWE (five dot-separated parts with a
+  non-empty header and ciphertext); nothing is decrypted;
+- `mainKey` is present but not an object (an absent `mainKey` is accepted, as older containers omit it);
+- the data is not a valid container (not JSON, JSON `null`, `prfKeys` missing, null or not an
+  array, an entry that is not an object, or a `credentialId` that is not valid tagged base64url).
+
+A refusal is **HTTP 422** with body `{"error": "private_data_ownership"}`, distinct from the 412
+ETag conflict, and leaves the stored private data, its ETag and the credential list unchanged.
+The server never logs container contents, only the user id and a reason. `If-Match` is not
+required by this check.
 
 #### POST /auth/passkey/login/begin and POST /auth/passkey/login/finish
 
@@ -135,6 +166,28 @@ Narrowing it properly needs the instance identity to survive login - carried
 on the session and in the token, with the cut-off recorded per instance - at
 which point revoking one device would leave the others' sessions alone. That
 is a design change, not a bug fix, and it is open.
+
+##### The engine-transport token
+
+The AS's pseudonymous engine token (`sub` = `p-<uuid>`, fresh per mint, `tac`
+capped at `ri`, two-minute TTL) names no user, so none of the per-user checks
+above are made for it: not the cut-off, the deletion tombstone, nor the
+user-level revocation. The cut-off applies at the **mint** instead - the AS
+judges the session behind the request, and a revoked or cut-off owner gets no
+token - so a revoked user's engine access closes within one token TTL.
+Outstanding tokens of this kind cannot be revoked individually (the pseudonym is
+unlinkable, no `jti` maps back to a user), the same trade the anonymous kind
+makes. Backend routes that act on a wallet refuse it with `403`, like an
+anonymous token (`RequireUser`; the token has no `user_id`).
+
+Because the `p-` prefix is what marks the kind, the AS refuses to mint any token
+for a session or delegating token whose own subject starts with `p-` (`403`),
+so a real identity can never be taken for a pseudonym.
+
+The session sweep on a revocation (`DeleteByUser`) reaches this backend's own
+engine sessions only. A remote, tenant-mode engine keys its sessions by tenant,
+not by user, so it is not swept; it is covered by the mint refusal and by its
+own tenant-keyed cut-off gate.
 
 Wallet instances are per tenant. Revoking the last non-revoked instance of a
 user in a tenant deactivates the wallet in that tenant: the credentials and

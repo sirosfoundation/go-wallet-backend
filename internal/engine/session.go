@@ -1099,7 +1099,7 @@ func (m *Manager) handleFlowStart(session *Session, msg *FlowStartMessage) {
 // registerSession takes sessionsMu. It closes the session and returns false
 // when the user is revoked or the store cannot answer (fail closed).
 func (m *Manager) checkSharedRevocation(session *Session) bool {
-	if session.UserID == "" || m.blacklist == nil {
+	if !tokengate.NamesUser(session.UserID) || m.blacklist == nil {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), revocationCheckTimeout)
@@ -1162,7 +1162,7 @@ func (m *Manager) registerSession(session *Session) bool {
 
 	m.sessionsMu.Lock()
 
-	if session.UserID != "" && m.isUserRevoked(session.UserID) {
+	if tokengate.NamesUser(session.UserID) && m.isUserRevoked(session.UserID) {
 		m.sessionsMu.Unlock()
 		session.closeWithReason("account deleted")
 		return false
@@ -1256,7 +1256,9 @@ func (m *Manager) validateToken(ctx context.Context, tokenString string) (userID
 	}
 	// Per-jti revocation happens inside Validate; user-level revocation does not (the checker only
 	// sees a jti), so check the optional TokenBlacklist and the engine's own revokedUsers (#403).
-	if m.blacklist != nil {
+	// Only for a token that names a user: the pseudonymous engine kind is refused
+	// at the mint, and no store holds a record under its subject.
+	if m.blacklist != nil && tokengate.NamesUser(result.UserID) {
 		revoked, err := m.blacklist.IsUserRevoked(ctx, result.UserID)
 		if err != nil {
 			m.logger.Error("Handshake refused: revocation check failed", zap.Error(err))
@@ -1266,7 +1268,7 @@ func (m *Manager) validateToken(ctx context.Context, tokenString string) (userID
 			return "", "", "", errors.New("token has been revoked")
 		}
 	}
-	if m.isUserRevoked(result.UserID) {
+	if tokengate.NamesUser(result.UserID) && m.isUserRevoked(result.UserID) {
 		return "", "", "", errors.New("token has been revoked")
 	}
 	// SID-AUTH-06: a token issued before the user's cut-off cannot open a session.
@@ -1544,17 +1546,17 @@ func (s *Session) SendProgress(flowID string, step FlowStep, payload interface{}
 
 // SendFlowComplete sends a flow completion message
 func (s *Session) SendFlowComplete(flowID string, credentials []CredentialResult, redirectURI string) error {
-	return s.sendFlowComplete(flowID, credentials, redirectURI, "", "", "", false, nil)
+	return s.sendFlowComplete(flowID, credentials, redirectURI, "", "", "", false, nil, nil)
 }
 
 // SendFlowCompleteWithRefreshToken is SendFlowComplete plus an OID4VCI
 // refresh_token (and the DPoP key it's bound to) to relay to the client -
 // see FlowCompleteMessage.RefreshToken/DPoPJWK.
 func (s *Session) SendFlowCompleteWithRefreshToken(flowID string, credentials []CredentialResult, redirectURI string, refreshToken string, dpopJWK string, dpopKeyID string) error {
-	return s.sendFlowComplete(flowID, credentials, redirectURI, refreshToken, dpopJWK, dpopKeyID, false, nil)
+	return s.sendFlowComplete(flowID, credentials, redirectURI, refreshToken, dpopJWK, dpopKeyID, false, nil, nil)
 }
 
-func (s *Session) sendFlowComplete(flowID string, credentials []CredentialResult, redirectURI string, refreshToken string, dpopJWK string, dpopKeyID string, responseEncrypted bool, displayMD json.RawMessage) error {
+func (s *Session) sendFlowComplete(flowID string, credentials []CredentialResult, redirectURI string, refreshToken string, dpopJWK string, dpopKeyID string, responseEncrypted bool, displayMD json.RawMessage, failures []CredentialFailure) error {
 	s.flowsMu.RLock()
 	flow := s.flows[flowID]
 	s.flowsMu.RUnlock()
@@ -1566,6 +1568,7 @@ func (s *Session) sendFlowComplete(flowID string, credentials []CredentialResult
 			Timestamp: Now(),
 		},
 		Credentials:                 credentials,
+		Failures:                    failures,
 		RedirectURI:                 redirectURI,
 		RefreshToken:                refreshToken,
 		DPoPJWK:                     dpopJWK,
@@ -1688,7 +1691,7 @@ func (m *Manager) forwardCredentialNotification(session *Session, msg *Credentia
 		}
 	}()
 
-	nc := session.notifications.take(msg.FlowID)
+	nc := session.notifications.take(msg.FlowID, msg.NotificationID)
 	if nc == nil {
 		// Raced with TTL expiry or another in-flight notification for the same
 		// flow consumed the one-shot context.
