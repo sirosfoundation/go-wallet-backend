@@ -114,12 +114,12 @@ func fetchVerifierMetadata(ctx context.Context, metadataURI string, client *http
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
 	var metadata VerifierMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
+	if err := decodeJSONBody(resp.Body, &metadata); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 
