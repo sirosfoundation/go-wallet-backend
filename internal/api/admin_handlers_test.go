@@ -415,6 +415,43 @@ func TestAdminHandlers_UpdateTenant(t *testing.T) {
 		}
 	})
 
+	t.Run("pdp_url is kept when omitted and cleared by an empty string", func(t *testing.T) {
+		put := func(trustConfig string) TenantResponse {
+			t.Helper()
+			body := `{"id": "update-test", "name": "Updated Name", "trust_config": ` + trustConfig + `}`
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, "/admin/tenants/update-test", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			var tenant TenantResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &tenant); err != nil {
+				t.Fatal(err)
+			}
+			return tenant
+		}
+		put(`{"pdp_url": "https://pdp.example.com"}`)
+
+		got := put(`{"registration_policy_mode": "enforce"}`)
+		if got.TrustConfig == nil || got.TrustConfig.PDPURL != "https://pdp.example.com" {
+			t.Fatalf("a mode-only update must keep pdp_url, got %+v", got.TrustConfig)
+		}
+		if got.TrustConfig.RegistrationPolicyMode != "enforce" {
+			t.Errorf("mode = %q, want enforce", got.TrustConfig.RegistrationPolicyMode)
+		}
+
+		got = put(`{"pdp_url": ""}`)
+		if got.TrustConfig == nil || got.TrustConfig.PDPURL != "" {
+			t.Fatalf("an empty pdp_url must clear it, got %+v", got.TrustConfig)
+		}
+		if got.TrustConfig.RegistrationPolicyMode != "enforce" {
+			t.Errorf("clearing pdp_url must keep the mode, got %q", got.TrustConfig.RegistrationPolicyMode)
+		}
+		put(`{"registration_policy_mode": ""}`)
+	})
+
 	t.Run("registration_policy_mode", func(t *testing.T) {
 		put := func(trustConfig string) (int, TenantResponse) {
 			body := `{"id": "update-test", "name": "Updated Name", "trust_config": ` + trustConfig + `}`

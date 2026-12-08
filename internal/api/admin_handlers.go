@@ -56,8 +56,10 @@ type TenantRequest struct {
 
 // TrustConfigRequest represents the trust configuration in API requests
 type TrustConfigRequest struct {
-	TrustTTL *int   `json:"trust_ttl,omitempty"` // seconds
-	PDPURL   string `json:"pdp_url,omitempty"`   // per-tenant AuthZEN PDP URL
+	TrustTTL *int `json:"trust_ttl,omitempty"` // seconds
+	// PDPURL is the per-tenant AuthZEN PDP URL; "" clears it and an omitted
+	// member keeps the stored value.
+	PDPURL *string `json:"pdp_url,omitempty"`
 	// RegistrationPolicyMode is off, notify or enforce; "" clears the tenant
 	// setting and an omitted member keeps the stored value.
 	RegistrationPolicyMode *string `json:"registration_policy_mode,omitempty"`
@@ -288,7 +290,9 @@ func applyTrustConfigRequest(req *TrustConfigRequest, tc *domain.TrustConfig) er
 	if req.TrustTTL != nil {
 		tc.TrustTTL = *req.TrustTTL
 	}
-	tc.PDPURL = req.PDPURL
+	if req.PDPURL != nil {
+		tc.PDPURL = *req.PDPURL
+	}
 	return nil
 }
 

@@ -1408,6 +1408,8 @@ components:
             AuthZEN PDP URL for this tenant's `/v1/evaluate` proxy endpoint.
             If omitted, the global `authzen_proxy.pdp_url` configuration is used.
             This allows different tenants to use different trust services.
+            An empty string clears the tenant setting; an omitted member keeps
+            the stored value.
           example: "https://pdp.trust.example.com/v1/evaluate"
         registration_policy_mode:
           type: string

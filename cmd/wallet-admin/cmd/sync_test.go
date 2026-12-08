@@ -542,6 +542,17 @@ func TestBuildTenantRequestBody(t *testing.T) {
 		}
 	})
 
+	t.Run("trust_config without pdp_url clears it", func(t *testing.T) {
+		body := buildTenantRequestBody(SyncTenant{ID: "t1", Name: "T1", TrustConfig: &SyncTrustConfig{TrustTTL: intPtr(60)}})
+		tc, ok := body["trust_config"].(map[string]interface{})
+		if !ok {
+			t.Fatal("expected trust_config to be a map")
+		}
+		if v, present := tc["pdp_url"]; !present || v != "" {
+			t.Errorf("pdp_url must be sent as an empty string, got %v (present=%v)", v, present)
+		}
+	})
+
 	t.Run("require_invite true", func(t *testing.T) {
 		body := buildTenantRequestBody(SyncTenant{ID: "t1", Name: "T1", RequireInvite: boolPtr(true)})
 		if body["require_invite"] != true {

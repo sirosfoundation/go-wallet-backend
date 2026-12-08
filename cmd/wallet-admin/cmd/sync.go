@@ -527,9 +527,8 @@ func buildTenantRequestBody(t SyncTenant) map[string]interface{} {
 	}
 	if t.TrustConfig != nil {
 		tc := map[string]interface{}{}
-		if t.TrustConfig.PDPURL != "" {
-			tc["pdp_url"] = t.TrustConfig.PDPURL
-		}
+		// Always sent: the file states the tenant's PDP URL, and "" clears it.
+		tc["pdp_url"] = t.TrustConfig.PDPURL
 		if t.TrustConfig.TrustTTL != nil {
 			tc["trust_ttl"] = *t.TrustConfig.TrustTTL
 		}
