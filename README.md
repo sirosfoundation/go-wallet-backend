@@ -56,6 +56,41 @@ Tenants can override the default trust endpoint via their configuration:
 }
 ```
 
+### Registration Policy Mode
+
+A tenant can set what the wallet engine does when a verifier requests more
+than its registration certificate (WRPRC) covers, or presents none:
+
+```json
+{
+  "id": "my-tenant",
+  "trust_config": {
+    "registration_policy_mode": "enforce"
+  }
+}
+```
+
+| Value | Engine behaviour |
+|---|---|
+| `off` | No registration check |
+| `notify` | Findings are shown to the user, who decides |
+| `enforce` | The request is refused before the user is asked |
+
+The backend delivers the tenant's value to the engine in two places:
+
+- the `registration_policy_mode` claim of every access token issued for the
+  tenant (`POST /auth/token`), which the engine reads when it validates the
+  token that opens a session;
+- `context.registration_policy_mode` in the `/v1/evaluate` response of every
+  `credential-verifier` evaluation, for engines that evaluate trust with a
+  token of the wallet's own tenant.
+
+The engine applies the stricter of this value and its own deployment setting,
+so a tenant can tighten the policy. The value is set through the admin API
+only. A stored value outside the table reads as `notify`, and a tenant whose
+configuration cannot be read gives `enforce`. A change reaches running
+sessions when their tokens are renewed.
+
 ### Testing with Static Registries
 
 For development and testing, go-trust provides static registries:

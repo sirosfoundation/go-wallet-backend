@@ -40,6 +40,8 @@ type AuthProvider struct {
 	handlers       *api.Handlers
 	roles          []string
 	tokenValidator *tokenvalidator.Validator
+	// tenants is the cached tenant lookup of the auth middleware, shared across the process.
+	tenants        middleware.TenantLookup
 	wiaRateLimiter *middleware.AuthRateLimiter
 	// statusRateLimiter limits the status list API per caller (user, else tenant);
 	// it holds counters only.
@@ -255,20 +257,26 @@ func requireCallerIdentity() gin.HandlerFunc {
 // authMiddleware returns the go-tokenauth middleware validating AS-issued
 // session tokens. See sessionAuthMiddleware for the no-validator case.
 func (p *AuthProvider) authMiddleware() gin.HandlerFunc {
-	return sessionAuthMiddleware(p.tokenValidator, p.store, p.services.TokenBlacklist, p.logger)
+	return sessionAuthMiddleware(p.tokenValidator, p.tenants, p.store, p.services.TokenBlacklist, p.logger)
 }
 
 // sessionAuthMiddleware builds the auth middleware shared by every provider. Without a validator
 // every protected request gets 401 (fail closed); constructors refuse to start in that state
 // (requireSessionAuthMechanism), so this only guards a directly built provider.
-func sessionAuthMiddleware(tv *tokenvalidator.Validator, store backend.Backend, blacklist *service.TokenBlacklist, logger *zap.Logger) gin.HandlerFunc {
+//
+// tenants is the provider's cached tenant lookup; a directly built provider without one reads the
+// store on every request.
+func sessionAuthMiddleware(tv *tokenvalidator.Validator, tenants middleware.TenantLookup, store backend.Backend, blacklist *service.TokenBlacklist, logger *zap.Logger) gin.HandlerFunc {
 	if tv == nil {
 		return func(c *gin.Context) {
 			logger.Error("no token validator configured; refusing protected request", zap.String("path", c.FullPath()))
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
 		}
 	}
-	return middleware.TokenAuthMiddleware(tv, store.Tenants(), blacklist, logger)
+	if tenants == nil {
+		tenants = store.Tenants()
+	}
+	return middleware.TokenAuthMiddleware(tv, tenants, blacklist, logger)
 }
 
 // =============================================================================
@@ -283,6 +291,7 @@ type StorageProvider struct {
 	services       *service.Services
 	handlers       *api.Handlers
 	tokenValidator *tokenvalidator.Validator
+	tenants        middleware.TenantLookup
 }
 
 // NewStorageProvider creates a new storage route provider
@@ -337,7 +346,7 @@ func (p *StorageProvider) RegisterRoutes(router *gin.Engine) {
 // authMiddleware returns the auth middleware for storage routes. Under BackendProvider,
 // p.services.TokenBlacklist is replaced by the AuthProvider's instance so revocation applies here too.
 func (p *StorageProvider) authMiddleware() gin.HandlerFunc {
-	return sessionAuthMiddleware(p.tokenValidator, p.store, p.services.TokenBlacklist, p.logger)
+	return sessionAuthMiddleware(p.tokenValidator, p.tenants, p.store, p.services.TokenBlacklist, p.logger)
 }
 
 // blacklistRevocationChecker adapts *service.TokenBlacklist to go-tokenauth's revocation.Checker
@@ -378,6 +387,7 @@ type BackendProvider struct {
 	metadataResolver *issuermetadata.Resolver
 	asModule         *as.ASModule
 	tokenValidator   *tokenvalidator.Validator
+	tenants          middleware.TenantLookup
 	auditor          *audit.Emitter
 	logger           *zap.Logger
 }
@@ -462,7 +472,10 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 		metadataResolver = r
 	}
 
-	authzenHandler, err := api.NewAuthZENProxyHandlerFromConfig(cfg, store.Tenants(), store.Issuers(), metadataResolver, httpClient, logger)
+	// One cached tenant lookup for every per-request tenant read of the process.
+	tenants := middleware.NewCachedTenantLookup(store.Tenants())
+
+	authzenHandler, err := api.NewAuthZENProxyHandlerFromConfig(cfg, tenants, store.Issuers(), metadataResolver, httpClient, logger)
 	if err != nil {
 		if closeErr := store.Close(); closeErr != nil {
 			logger.Error("Failed to close store after AuthZEN proxy initialization failure", zap.Error(closeErr))
@@ -473,6 +486,8 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 	// Built first so its TokenBlacklist is shared by the AS module and storage
 	// provider (#382/#383).
 	authProvider := NewAuthProvider(cfg, store, logger, roles)
+
+	authProvider.tenants = tenants
 
 	// Initialize AS module when enabled.
 	var asModule *as.ASModule
@@ -504,6 +519,7 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 			return nil, fmt.Errorf("failed to initialize AS module: %w", err)
 		}
 		asModule.SetOIDCGateRateLimiter(authProvider.gateRateLimiter)
+		asModule.SetTenantLookup(tenants)
 
 		// Create go-tokenauth validator for protecting resource endpoints.
 		issuer := cfg.AS.Issuer
@@ -534,6 +550,7 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 	authProvider.tokenValidator = tv
 	storageProvider := NewStorageProvider(cfg, store, logger, roles)
 	storageProvider.tokenValidator = tv
+	storageProvider.tenants = tenants
 	// Share the auth provider's blacklist instance (see the comment above
 	// authProvider's construction) rather than storageProvider's own,
 	// never-Start()-ed one.
@@ -548,6 +565,7 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 		metadataResolver: metadataResolver,
 		asModule:         asModule,
 		tokenValidator:   tv,
+		tenants:          tenants,
 		auditor:          newAuditEmitter(cfg, logger),
 		logger:           logger,
 	}, nil
@@ -600,7 +618,7 @@ func (p *BackendProvider) RegisterRoutes(router *gin.Engine) {
 
 // authMiddleware returns the auth middleware for backend routes.
 func (p *BackendProvider) authMiddleware() gin.HandlerFunc {
-	return sessionAuthMiddleware(p.tokenValidator, p.store, p.Services().TokenBlacklist, p.logger)
+	return sessionAuthMiddleware(p.tokenValidator, p.tenants, p.store, p.Services().TokenBlacklist, p.logger)
 }
 
 // Close shuts down the backend provider
@@ -654,6 +672,11 @@ func (p *BackendProvider) Store() backend.Backend {
 // resolution is not enabled.
 func (p *BackendProvider) MetadataResolver() *issuermetadata.Resolver {
 	return p.metadataResolver
+}
+
+// TenantLookup returns the cached tenant lookup the backend's auth middleware uses.
+func (p *BackendProvider) TenantLookup() middleware.TenantLookup {
+	return p.tenants
 }
 
 // ASModule returns the AS module, or nil if AS is not enabled.
@@ -1008,6 +1031,7 @@ type WalletProviderProvider struct {
 	services       *service.Services
 	wiaRateLimiter *middleware.AuthRateLimiter
 	tokenValidator *tokenvalidator.Validator
+	tenants        middleware.TenantLookup
 }
 
 // NewWalletProviderProvider creates a new isolated wallet-provider.
@@ -1069,6 +1093,7 @@ func NewWalletProviderProvider(cfg *config.Config, logger *zap.Logger) (*WalletP
 		services:       services,
 		wiaRateLimiter: middleware.NewAuthRateLimiter(cfg.WalletProvider.WIA.RateLimit, logger.Named("wia")),
 		tokenValidator: tv,
+		tenants:        middleware.NewCachedTenantLookup(store.Tenants()),
 	}, nil
 }
 
@@ -1092,7 +1117,7 @@ func (p *WalletProviderProvider) CheckReady(_ context.Context) error {
 // authMiddleware returns the auth middleware for the wallet-provider routes. This provider never runs
 // co-hosted with BackendProvider, so its own Services.TokenBlacklist is used as-is.
 func (p *WalletProviderProvider) authMiddleware() gin.HandlerFunc {
-	return sessionAuthMiddleware(p.tokenValidator, p.store, p.services.TokenBlacklist, p.logger)
+	return sessionAuthMiddleware(p.tokenValidator, p.tenants, p.store, p.services.TokenBlacklist, p.logger)
 }
 
 func (p *WalletProviderProvider) RegisterRoutes(router *gin.Engine) {

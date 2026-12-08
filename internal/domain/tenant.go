@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/sha256"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -50,6 +51,47 @@ type TrustConfig struct {
 	// TrustTTL is how long trust evaluations remain valid (in seconds).
 	// Default: 86400 (24 hours)
 	TrustTTL int `json:"trust_ttl,omitempty" bson:"trust_ttl" gorm:"column:trust_ttl;default:86400"`
+
+	// RegistrationPolicyMode is the tenant's policy for verifier requests
+	// that go beyond the verifier's registration certificate (WRPRC), or
+	// that come without one. The engine applies the stricter of this value
+	// and its deployment setting. Empty leaves the deployment setting alone.
+	RegistrationPolicyMode RegistrationPolicyMode `json:"registration_policy_mode,omitempty" bson:"registration_policy_mode,omitempty" gorm:"column:registration_policy_mode"`
+}
+
+// RegistrationPolicyMode selects what the wallet engine does when a verifier
+// requests more than its registration certificate covers, or presents none.
+type RegistrationPolicyMode string
+
+const (
+	// RegistrationPolicyOff performs no registration check.
+	RegistrationPolicyOff RegistrationPolicyMode = "off"
+	// RegistrationPolicyNotify reports findings to the user and proceeds.
+	RegistrationPolicyNotify RegistrationPolicyMode = "notify"
+	// RegistrationPolicyEnforce refuses the request before asking the user.
+	RegistrationPolicyEnforce RegistrationPolicyMode = "enforce"
+)
+
+// ParseRegistrationPolicyMode returns the mode named by s. It accepts the
+// empty string (no tenant setting), "off", "notify" and "enforce".
+func ParseRegistrationPolicyMode(s string) (RegistrationPolicyMode, error) {
+	switch m := RegistrationPolicyMode(s); m {
+	case "", RegistrationPolicyOff, RegistrationPolicyNotify, RegistrationPolicyEnforce:
+		return m, nil
+	default:
+		return "", fmt.Errorf("registration_policy_mode must be one of off, notify, enforce; got %q", s)
+	}
+}
+
+// Effective returns the mode to act on: the stored value when it is a known
+// mode or empty, and "notify" for any other stored value.
+func (m RegistrationPolicyMode) Effective() RegistrationPolicyMode {
+	switch m {
+	case "", RegistrationPolicyOff, RegistrationPolicyNotify, RegistrationPolicyEnforce:
+		return m
+	default:
+		return RegistrationPolicyNotify
+	}
 }
 
 // OIDCGateMode defines which endpoints require OIDC pre-authentication
@@ -206,6 +248,70 @@ type Tenant struct {
 // TableName specifies the table name for GORM
 func (Tenant) TableName() string {
 	return "tenants"
+}
+
+// Clone returns a deep copy of the tenant: the OIDC provider configs and the
+// required-claims map are copied, so the copy shares no mutable state with t.
+func (t *Tenant) Clone() *Tenant {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	if t.OIDCGate.RegistrationOP != nil {
+		op := *t.OIDCGate.RegistrationOP
+		c.OIDCGate.RegistrationOP = &op
+	}
+	if t.OIDCGate.LoginOP != nil {
+		op := *t.OIDCGate.LoginOP
+		c.OIDCGate.LoginOP = &op
+	}
+	c.OIDCGate.RequiredClaims, _ = cloneClaimValue(reflect.ValueOf(t.OIDCGate.RequiredClaims)).Interface().(map[string]interface{})
+	return &c
+}
+
+// cloneClaimValue copies the maps, slices and structs of a decoded JSON/BSON
+// value (including named types such as the BSON driver's array and document
+// types), recursively.
+// Other values are returned as they are.
+func cloneClaimValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.New(v.Type()).Elem()
+		c.Set(cloneClaimValue(v.Elem()))
+		return c
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			c.SetMapIndex(it.Key(), cloneClaimValue(it.Value()))
+		}
+		return c
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := range v.Len() {
+			c.Index(i).Set(cloneClaimValue(v.Index(i)))
+		}
+		return c
+	case reflect.Struct:
+		// A BSON document decodes to a slice of key/value structs.
+		c := reflect.New(v.Type()).Elem()
+		c.Set(v)
+		for i := range c.NumField() {
+			if f := c.Field(i); f.CanSet() {
+				f.Set(cloneClaimValue(v.Field(i)))
+			}
+		}
+		return c
+	}
+	return v
 }
 
 // UserTenantMembership represents a user's membership in a tenant

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -523,7 +524,15 @@ func (h *Handlers) GetPrivateData(c *gin.Context) {
 		return
 	}
 
-	data, etag, err := h.services.User.GetPrivateData(c.Request.Context(), domain.UserIDFromString(userID))
+	// Check If-None-Match for conditional GET
+	ifNoneMatch := c.GetHeader("If-None-Match")
+	if ifNoneMatch == "" {
+		ifNoneMatch = c.GetHeader("X-Private-Data-If-None-Match")
+	}
+
+	// A conditional GET that matches the stored ETag is answered without
+	// loading the blob.
+	data, etag, notModified, err := h.services.User.GetPrivateDataIfNoneMatch(c.Request.Context(), domain.UserIDFromString(userID), ifNoneMatch)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			c.JSON(404, gin.H{"error": "User not found"})
@@ -534,22 +543,27 @@ func (h *Handlers) GetPrivateData(c *gin.Context) {
 		return
 	}
 
-	// Check If-None-Match for conditional GET
-	ifNoneMatch := c.GetHeader("If-None-Match")
-	if ifNoneMatch == "" {
-		ifNoneMatch = c.GetHeader("X-Private-Data-If-None-Match")
-	}
-
 	// etag is never empty (the service computes it for legacy records), but
 	// guard anyway so a missing header can never yield a body-less 304.
-	if etag != "" && ifNoneMatch == etag {
+	if notModified || (etag != "" && ifNoneMatch == etag) {
 		c.Header("X-Private-Data-ETag", etag)
 		c.Status(304)
 		return
 	}
 
 	c.Header("X-Private-Data-ETag", etag)
-	c.JSON(200, gin.H{"privateData": taggedbinary.TaggedBytes(data)})
+	writePrivateData(c, data)
+}
+
+// writePrivateData writes the 200 response {"privateData": <tagged binary>},
+// encoding data straight into the response.
+func writePrivateData(c *gin.Context, data []byte) {
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Status(http.StatusOK)
+	// A write error means the client is gone; there is nothing left to send.
+	_, _ = io.WriteString(c.Writer, `{"privateData":`)
+	_ = taggedbinary.TaggedBytes(data).WriteJSON(c.Writer)
+	_, _ = io.WriteString(c.Writer, "}")
 }
 
 // respondPrivateDataOwnership writes the HTTP 422 response for a refused
@@ -754,7 +768,7 @@ func (h *Handlers) GetAccountInfo(c *gin.Context) {
 		return
 	}
 
-	user, err := h.services.User.GetUserByID(c.Request.Context(), domain.UserIDFromString(userID))
+	user, err := h.services.User.GetUserWithoutPrivateData(c.Request.Context(), domain.UserIDFromString(userID))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			c.JSON(403, gin.H{})
@@ -910,9 +924,8 @@ func (h *Handlers) FinishAddWebAuthnCredential(c *gin.Context) {
 			c.JSON(403, gin.H{"error": "Authenticator not allowed"})
 		case errors.Is(err, service.ErrPrivateDataConflict):
 			// Get current ETag
-			user, _ := h.services.User.GetUserByID(c.Request.Context(), domain.UserIDFromString(userID))
-			if user != nil {
-				c.Header("X-Private-Data-ETag", user.PrivateDataETag)
+			if etag, err := h.services.User.GetPrivateDataETag(c.Request.Context(), domain.UserIDFromString(userID)); err == nil {
+				c.Header("X-Private-Data-ETag", etag)
 			}
 			c.Status(412)
 			return

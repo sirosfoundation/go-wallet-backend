@@ -188,6 +188,7 @@ func main() {
 	if backendCfg != nil {
 		serverCfg.HTTPAddress = backendCfg.Server.Host
 		serverCfg.HTTPPort = backendCfg.Server.Port
+		serverCfg.AdminAddress = backendCfg.Server.AdminHost
 		serverCfg.AdminPort = backendCfg.Server.AdminPort
 		serverCfg.AdminToken = backendCfg.Server.AdminToken
 		serverCfg.CORS = backendCfg.Server.CORS
@@ -274,7 +275,7 @@ func main() {
 		// Co-located with the backend: share its tenant store and token
 		// blacklist so revocation and tenant checks apply to the registry too.
 		if backendProvider != nil {
-			provider.SetTenantLookup(backendProvider.Store().Tenants())
+			provider.SetTenantLookup(backendProvider.TenantLookup())
 			provider.SetTokenBlacklist(backendProvider.Services().TokenBlacklist)
 		} else if sharedBlacklist != nil {
 			provider.SetTokenBlacklist(sharedBlacklist)

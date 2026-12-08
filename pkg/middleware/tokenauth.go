@@ -29,7 +29,8 @@ func LegacyEndpointRemoved() gin.HandlerFunc {
 	}
 }
 
-// TenantLookup is the subset of storage.TenantStore needed by TokenAuthMiddleware.
+// TenantLookup is the subset of storage.TenantStore needed by TokenAuthMiddleware
+// and TenantHeaderMiddleware.
 type TenantLookup interface {
 	GetByID(ctx context.Context, id domain.TenantID) (*domain.Tenant, error)
 }

@@ -79,6 +79,15 @@ type UserStore interface {
 	// GetByID retrieves a user by ID
 	GetByID(ctx context.Context, id domain.UserID) (*domain.User, error)
 
+	// GetByIDWithoutPrivateData is GetByID without loading the private data
+	// blob: PrivateData is nil and PrivateDataETag is as stored. The result
+	// is a read-only view and must not be written back.
+	GetByIDWithoutPrivateData(ctx context.Context, id domain.UserID) (*domain.User, error)
+
+	// GetPrivateDataETag returns the user's stored private data ETag without
+	// loading the blob. It is empty for a record stored without one.
+	GetPrivateDataETag(ctx context.Context, id domain.UserID) (string, error)
+
 	// GetByUsername retrieves a user by username
 	GetByUsername(ctx context.Context, username string) (*domain.User, error)
 

@@ -7,6 +7,8 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
+
+	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 )
 
 // TAC represents token access control permissions as a string of permission characters.
@@ -92,6 +94,12 @@ type AccessTokenClaims struct {
 
 	// ACR is the authentication context class reference.
 	ACR string `json:"acr,omitempty"`
+
+	// RegistrationPolicyMode is the tenant's registration policy mode (off,
+	// notify or enforce) at the time of issue. The wallet engine applies the
+	// stricter of this value and its deployment setting. Empty when the
+	// tenant has no setting.
+	RegistrationPolicyMode string `json:"registration_policy_mode,omitempty"`
 }
 
 // TokenRequest represents a client's request for an access token.
@@ -128,6 +136,12 @@ func NewTokenIssuer(km *KeyManager, issuer string, ttlFunc func(audience string)
 
 // Issue creates and signs an access token with the given claims.
 func (ti *TokenIssuer) Issue(sub, audience, tenantID string, tac TAC, acr string) (string, error) {
+	return ti.IssueWithTenantPolicy(sub, audience, tenantID, tac, acr, "")
+}
+
+// IssueWithTenantPolicy is Issue with the tenant's registration policy mode
+// in the registration_policy_mode claim (omitted when empty).
+func (ti *TokenIssuer) IssueWithTenantPolicy(sub, audience, tenantID string, tac TAC, acr string, registrationPolicyMode domain.RegistrationPolicyMode) (string, error) {
 	if err := tac.Validate(); err != nil {
 		return "", fmt.Errorf("as: invalid tac: %w", err)
 	}
@@ -154,6 +168,8 @@ func (ti *TokenIssuer) Issue(sub, audience, tenantID string, tac TAC, acr string
 		TenantID: tenantID,
 		TAC:      tac,
 		ACR:      acr,
+
+		RegistrationPolicyMode: string(registrationPolicyMode),
 	}
 
 	sig, err := jose.NewSigner(

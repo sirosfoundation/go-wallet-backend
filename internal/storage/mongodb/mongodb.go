@@ -328,13 +328,7 @@ func (s *UserStore) Create(ctx context.Context, user *domain.User) error {
 
 func (s *UserStore) GetByID(ctx context.Context, id domain.UserID) (*domain.User, error) {
 	var user domain.User
-	// False positive: bson.M is a typed document builder, not a query string.
-	// The key here ("_id.id") is a fixed literal; id.String() is only ever used
-	// as a plain field VALUE, which the driver BSON-encodes as a string and
-	// compares by equality. A string value can never be interpreted as a Mongo
-	// query operator (only "$"-prefixed map KEYS are), so untrusted input
-	// reaching this call site cannot inject query semantics.
-	err := s.collection.FindOne(ctx, bson.M{"_id.id": id.String()}).Decode(&user) // codeql[go/sql-injection]
+	err := s.collection.FindOne(ctx, userIDFilter(id)).Decode(&user)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, storage.ErrNotFound
@@ -342,6 +336,34 @@ func (s *UserStore) GetByID(ctx context.Context, id domain.UserID) (*domain.User
 		return nil, fmt.Errorf("failed to get user: %w", err)
 	}
 	return &user, nil
+}
+
+func (s *UserStore) GetByIDWithoutPrivateData(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	var user domain.User
+	opts := options.FindOne().SetProjection(bson.D{{Key: "private_data", Value: 0}})
+	err := s.collection.FindOne(ctx, userIDFilter(id), opts).Decode(&user)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return nil, storage.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+	return &user, nil
+}
+
+func (s *UserStore) GetPrivateDataETag(ctx context.Context, id domain.UserID) (string, error) {
+	var doc struct {
+		ETag string `bson:"private_data_etag"`
+	}
+	opts := options.FindOne().SetProjection(bson.D{{Key: "private_data_etag", Value: 1}})
+	err := s.collection.FindOne(ctx, userIDFilter(id), opts).Decode(&doc)
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			return "", storage.ErrNotFound
+		}
+		return "", fmt.Errorf("failed to get private data etag: %w", err)
+	}
+	return doc.ETag, nil
 }
 
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
@@ -417,12 +439,13 @@ func (s *UserStore) Modify(ctx context.Context, id domain.UserID, fn storage.Use
 		current.Version = readVersion + 1
 		current.UpdatedAt = time.Now()
 
-		filter := bson.M{"_id.id": id.String(), "version": readVersion}
+		var version interface{} = readVersion
 		if readVersion == 0 {
 			// Documents written before the version field existed have no
 			// "version" key; {version: null} matches missing fields.
-			filter["version"] = bson.M{"$in": bson.A{int64(0), nil}}
+			version = bson.M{"$in": bson.A{int64(0), nil}}
 		}
+		filter := append(userIDFilter(id), bson.E{Key: "version", Value: version})
 
 		result, err := s.collection.ReplaceOne(ctx, filter, current)
 		if err != nil {
@@ -444,7 +467,7 @@ func (s *UserStore) Modify(ctx context.Context, id domain.UserID, fn storage.Use
 }
 
 func (s *UserStore) Delete(ctx context.Context, id domain.UserID) error {
-	result, err := s.collection.DeleteOne(ctx, bson.M{"_id.id": id.String()})
+	result, err := s.collection.DeleteOne(ctx, userIDFilter(id))
 	if err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
@@ -502,10 +525,16 @@ func (s *UserStore) UpdateCredentialAuthenticator(ctx context.Context, id domain
 		// this is what makes the returned "transitioned" value a genuine
 		// compare-and-set outcome of the single atomic operation, rather
 		// than a separate, racy read.
-		SetReturnDocument(options.Before)
+		SetReturnDocument(options.Before).
+		// The pre-image is read only for each credential's ID and clone
+		// warning.
+		SetProjection(bson.D{
+			{Key: "webauthn_credentials.id", Value: 1},
+			{Key: "webauthn_credentials.authenticator.clone_warning", Value: 1},
+		})
 
 	var before domain.User
-	err := s.collection.FindOneAndUpdate(ctx, bson.M{"_id.id": id.String()}, update, opts).Decode(&before)
+	err := s.collection.FindOneAndUpdate(ctx, userIDFilter(id), update, opts).Decode(&before)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return false, storage.ErrNotFound
@@ -525,6 +554,15 @@ func (s *UserStore) UpdateCredentialAuthenticator(ctx context.Context, id domain
 	// array elements (see the interface doc comment on the silent no-op
 	// case) — conservatively report no transition.
 	return false, nil
+}
+
+// userIDFilter matches a user document by its whole _id, which is the
+// sub-document {id: <uuid>} (domain.UserID). The _id index serves a match on
+// the whole value; it does not serve a match on the dotted path "_id.id",
+// which scans the collection. The value is a typed string, encoded as a BSON
+// string, so it can never act as a query operator.
+func userIDFilter(id domain.UserID) bson.D {
+	return bson.D{{Key: "_id", Value: bson.D{{Key: "id", Value: id.String()}}}}
 }
 
 // idFilter returns a BSON filter that matches a document by _id.

@@ -143,6 +143,35 @@ func (s *UserService) GetUserByID(ctx context.Context, id domain.UserID) (*domai
 	return s.store.Users().GetByID(ctx, id)
 }
 
+// GetUserWithoutPrivateData retrieves a user without loading the private
+// data blob. The result is a read-only view.
+func (s *UserService) GetUserWithoutPrivateData(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	return s.store.Users().GetByIDWithoutPrivateData(ctx, id)
+}
+
+// GetPrivateDataETag returns the user's stored private data ETag without
+// loading the blob. It is empty for a record stored without one.
+func (s *UserService) GetPrivateDataETag(ctx context.Context, userID domain.UserID) (string, error) {
+	return s.store.Users().GetPrivateDataETag(ctx, userID)
+}
+
+// GetPrivateDataIfNoneMatch is GetPrivateData for a conditional read. When
+// ifNoneMatch equals the stored ETag it reports notModified and returns the
+// ETag without loading the blob.
+func (s *UserService) GetPrivateDataIfNoneMatch(ctx context.Context, userID domain.UserID, ifNoneMatch string) (data []byte, etag string, notModified bool, err error) {
+	if ifNoneMatch != "" {
+		stored, err := s.store.Users().GetPrivateDataETag(ctx, userID)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if stored != "" && stored == ifNoneMatch {
+			return nil, stored, true, nil
+		}
+	}
+	data, etag, err = s.GetPrivateData(ctx, userID)
+	return data, etag, false, err
+}
+
 // GetPrivateData retrieves user's private data
 func (s *UserService) GetPrivateData(ctx context.Context, userID domain.UserID) ([]byte, string, error) {
 	user, err := s.store.Users().GetByID(ctx, userID)
