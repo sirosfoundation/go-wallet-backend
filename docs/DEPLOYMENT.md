@@ -197,6 +197,9 @@ spec:
           value: "info"
         - name: WALLET_LOGGING_FORMAT
           value: "json"
+        # Go runtime soft memory limit: about 80% of the container memory limit.
+        - name: GOMEMLIMIT
+          value: "410MiB"
         resources:
           requests:
             memory: "128Mi"

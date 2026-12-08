@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/taggedbinary"
 )
 
 // fullReadCountingUsers counts reads that load the whole user document.
@@ -136,5 +139,39 @@ func TestGetAccountInfo_DoesNotLoadTheBlob(t *testing.T) {
 	}
 	if n := users.fullReads.Load(); n != 0 {
 		t.Errorf("%d full user reads, want 0", n)
+	}
+}
+
+// The streamed private data response is byte-identical to the marshalled one.
+func TestGetPrivateData_BodyMatchesMarshalledForm(t *testing.T) {
+	r, users, user := setupFullReadCounting(t)
+
+	for _, data := range [][]byte{[]byte("private-data-blob"), {}, nil, bytes.Repeat([]byte{0xfb, 0xff}, 5000)} {
+		if _, err := users.Modify(context.Background(), user.UUID, func(u *domain.User) error {
+			u.UpdatePrivateData(data)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := users.GetByID(context.Background(), user.UUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(gin.H{"privateData": taggedbinary.TaggedBytes(stored.PrivateData)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/private-data", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+			t.Errorf("Content-Type = %q", ct)
+		}
+		if !bytes.Equal(w.Body.Bytes(), want) {
+			t.Errorf("body = %q, want %q", w.Body.Bytes(), want)
+		}
 	}
 }

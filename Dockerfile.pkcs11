@@ -39,7 +39,7 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=1 GOOS=linux go build -tags pkcs11 \
+RUN CGO_ENABLED=1 GOOS=linux go build -tags pkcs11,nomsgpack \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
     -o server ./cmd/server
 

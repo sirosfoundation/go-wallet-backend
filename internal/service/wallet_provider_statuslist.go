@@ -2,7 +2,9 @@ package service
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -51,6 +53,17 @@ const (
 // indices above, rounded up to a whole byte so the published bitstring
 // doesn't change size if another tier is added.
 const emptyStatusListSize = 8
+
+// statusListTokenLifetime is how long one signed Status List Token is
+// served. The response advertises what is left of it as max-age.
+const statusListTokenLifetime = 300 * time.Second
+
+// statusListCacheControl is the Cache-Control value of a token that has
+// remaining left of its lifetime, so a downstream cache holds it no longer
+// than this process does.
+func statusListCacheControl(remaining time.Duration) string {
+	return "public, max-age=" + strconv.Itoa(int(remaining/time.Second))
+}
 
 // kaStatusIndex maps a KA's normalized key_storage tiers onto the
 // type-shared status list index for that keystore type (CS-04 §7.2.3
@@ -149,9 +162,20 @@ func statusClaim(cfg *config.Config, idx int, now time.Time) map[string]interfac
 // §7.1 conformance; what actually bounds exposure is the short WIA/KA
 // lifetime.
 //
+// The list content is constant, so the token is signed once per
+// statusListTokenLifetime and served from memory in between: the signing
+// key (possibly an HSM) sees one operation per window whatever the request
+// rate. The served token's iat is the time of that signing.
+//
 // No-op (never registers the route) when the wallet provider has no signing
 // key configured, mirroring RegisterWalletProviderJWKSRoute.
 func RegisterWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProviderService) {
+	registerWalletProviderStatusListRoute(router, wp, time.Now)
+}
+
+// registerWalletProviderStatusListRoute is
+// RegisterWalletProviderStatusListRoute with the clock supplied by the caller.
+func registerWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProviderService, clock func() time.Time) {
 	if wp == nil || wp.cfg == nil || wp.jwtSigner == nil {
 		return
 	}
@@ -167,8 +191,27 @@ func RegisterWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProvide
 		return
 	}
 
-	router.GET(StatusListPath, func(c *gin.Context) {
-		now := time.Now()
+	// mu guards the cached token and serializes signing, so requests that
+	// arrive during a refresh wait for its result and reuse it.
+	var (
+		mu       sync.Mutex
+		cached   []byte
+		signedAt time.Time
+	)
+
+	// signedToken returns the cached token while it is within its lifetime
+	// and signs a new one otherwise. A signing error leaves the cache
+	// untouched, so the next request signs again.
+	// It also returns how much of the token's lifetime is left.
+	signedToken := func() ([]byte, time.Duration, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		now := clock()
+		if age := now.Sub(signedAt); cached != nil && age < statusListTokenLifetime {
+			return cached, statusListTokenLifetime - age, nil
+		}
+
 		claims := jwt.MapClaims{
 			"iat": now.Unix(),
 			"status_list": map[string]interface{}{
@@ -202,11 +245,20 @@ func RegisterWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProvide
 
 		tokenString, err := wp.jwtSigner.SignToken(token)
 		if err != nil {
+			return nil, 0, err
+		}
+		cached, signedAt = []byte(tokenString), now
+		return cached, statusListTokenLifetime, nil
+	}
+
+	router.GET(StatusListPath, func(c *gin.Context) {
+		token, remaining, err := signedToken()
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "STATUS_LIST_SIGNING_FAILED"})
 			return
 		}
 
-		c.Header("Cache-Control", "public, max-age=300")
-		c.Data(http.StatusOK, "application/statuslist+jwt", []byte(tokenString))
+		c.Header("Cache-Control", statusListCacheControl(remaining))
+		c.Data(http.StatusOK, "application/statuslist+jwt", token)
 	})
 }

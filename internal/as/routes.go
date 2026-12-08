@@ -200,6 +200,7 @@ func (m *ASModule) RegisterRoutes(auth *gin.RouterGroup) {
 		Audiences:       m.Config.Audiences,
 		Blacklist:       m.Blacklist,
 		Gate:            m.TokenGate,
+		Tenants:         tenants,
 		InsecureCookies: m.Config.InsecureCookies,
 		Logger:          m.Logger,
 	})
