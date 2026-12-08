@@ -1,10 +1,17 @@
 package registry
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime"
+	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -25,8 +32,32 @@ type Handler struct {
 	// sfGroup deduplicates concurrent dynamic fetches for the same VCT
 	sfGroup singleflight.Group
 
+	// served holds the response representation of each entry that has been
+	// requested, keyed by the entry itself. Every store replacement installs
+	// a new *VCTMEntry, so a replaced entry misses here, and the runtime
+	// drops a key once its entry is unreachable.
+	servedMu sync.Mutex
+	served   map[weak.Pointer[VCTMEntry]]*servedDoc
+
+	// servedGroup deduplicates concurrent builds of the same entry
+	servedGroup singleflight.Group
+
 	// Debounced save mechanism
 	saveCh chan struct{}
+}
+
+// partialEmbedTTL is how long a document with images left un-embedded is
+// served before the embed is attempted again.
+const partialEmbedTTL = 60 * time.Second
+
+// servedDoc is the processed type-metadata response for one stored entry.
+type servedDoc struct {
+	body []byte
+	etag string
+
+	// expires is when the document is rebuilt. Zero means it stays valid for
+	// the lifetime of its entry.
+	expires time.Time
 }
 
 // HandlerOption configures the Handler
@@ -45,6 +76,7 @@ func NewHandler(store *Store, config *DynamicCacheConfig, imageEmbedConfig *embe
 		store:  store,
 		config: config,
 		logger: logger,
+		served: make(map[weak.Pointer[VCTMEntry]]*servedDoc),
 		saveCh: make(chan struct{}, 1),
 	}
 
@@ -230,39 +262,13 @@ func (h *Handler) GetTypeMetadata(c *gin.Context) {
 func (h *Handler) serveEntry(c *gin.Context, entry *VCTMEntry) {
 	// Return the full VCTM metadata document if available
 	if entry.Metadata != nil {
-		data := entry.Metadata
-
-		// Embed images if enabled
-		if h.imageEmbedder != nil {
-			embedded, err := h.imageEmbedder.EmbedImages(c.Request.Context(), data)
-			if err != nil {
-				h.logger.Warn("failed to embed images",
-					zap.String("vct", entry.VCT),
-					zap.Error(err),
-				)
-				// Continue with original data
-			} else {
-				data = embedded
-			}
+		doc := h.servedDocFor(c.Request.Context(), entry)
+		c.Header("ETag", doc.etag)
+		if etagMatches(c.Request.Header.Values("If-None-Match"), doc.etag) {
+			c.Status(http.StatusNotModified)
+			return
 		}
-
-		// Best-effort: surface the TS11 key-storage assurance tier alongside
-		// the document's own fields, so wallets can pick a WSCD plugin before
-		// generating keys for this credential type. Upstream TS11 population
-		// isn't guaranteed for every entry, so this is skipped when empty.
-		if entry.AttestationLoS != "" {
-			merged, err := mergeAttestationLoS(data, entry.AttestationLoS)
-			if err != nil {
-				h.logger.Warn("failed to merge attestation_los into metadata document",
-					zap.String("vct", entry.VCT),
-					zap.Error(err),
-				)
-			} else {
-				data = merged
-			}
-		}
-
-		c.Data(http.StatusOK, "application/json", data)
+		c.Data(http.StatusOK, "application/json", doc.body)
 		return
 	}
 
@@ -277,6 +283,141 @@ func (h *Handler) serveEntry(c *gin.Context, entry *VCTMEntry) {
 		response["attestation_los"] = entry.AttestationLoS
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// servedDocFor returns the processed document for entry, building it on first
+// use and after a partial embed has expired.
+func (h *Handler) servedDocFor(ctx context.Context, entry *VCTMEntry) *servedDoc {
+	key := weak.Make(entry)
+	if doc := h.lookupServed(key); doc != nil {
+		return doc
+	}
+
+	v, _, _ := h.servedGroup.Do(fmt.Sprintf("%p", entry), func() (interface{}, error) {
+		// A build that finished while this caller waited has filled the cache.
+		if doc := h.lookupServed(key); doc != nil {
+			return doc, nil
+		}
+
+		// The result is shared, so the build outlives the request that started it.
+		doc := h.buildServedDoc(context.WithoutCancel(ctx), entry)
+
+		h.servedMu.Lock()
+		if _, tracked := h.served[key]; !tracked {
+			// The cleanup holds the handler weakly: the handler reaches the
+			// entry through its store, and a cleanup that reaches its own
+			// target keeps both alive.
+			runtime.AddCleanup(entry, dropServed, servedRef{handler: weak.Make(h), key: key})
+		}
+		h.served[key] = doc
+		h.servedMu.Unlock()
+		return doc, nil
+	})
+	doc, _ := v.(*servedDoc)
+	return doc
+}
+
+// lookupServed returns the cached document for key while it is still valid.
+func (h *Handler) lookupServed(key weak.Pointer[VCTMEntry]) *servedDoc {
+	h.servedMu.Lock()
+	defer h.servedMu.Unlock()
+
+	doc := h.served[key]
+	if doc == nil || (!doc.expires.IsZero() && !time.Now().Before(doc.expires)) {
+		return nil
+	}
+	return doc
+}
+
+// servedRef names one cached document without keeping its handler or entry alive.
+type servedRef struct {
+	handler weak.Pointer[Handler]
+	key     weak.Pointer[VCTMEntry]
+}
+
+// dropServed releases the cached document of an entry that has been collected.
+func dropServed(ref servedRef) {
+	h := ref.handler.Value()
+	if h == nil {
+		return
+	}
+	h.servedMu.Lock()
+	defer h.servedMu.Unlock()
+
+	delete(h.served, ref.key)
+}
+
+// buildServedDoc embeds images into the entry's metadata, merges
+// attestation_los and computes the ETag of the result.
+func (h *Handler) buildServedDoc(ctx context.Context, entry *VCTMEntry) *servedDoc {
+	doc := &servedDoc{}
+	data := entry.Metadata
+
+	// Embed images if enabled
+	if h.imageEmbedder != nil {
+		embedded, err := h.imageEmbedder.EmbedImages(ctx, data)
+		if err != nil {
+			h.logger.Warn("failed to embed images",
+				zap.String("vct", entry.VCT),
+				zap.Error(err),
+			)
+			// Continue with original data
+		} else {
+			data = embedded
+			// An image that could not be fetched keeps its URL; retry it later.
+			if hasEmbeddableImages(data) {
+				doc.expires = time.Now().Add(partialEmbedTTL)
+			}
+		}
+	}
+
+	// Best-effort: surface the TS11 key-storage assurance tier alongside
+	// the document's own fields, so wallets can pick a WSCD plugin before
+	// generating keys for this credential type. Upstream TS11 population
+	// isn't guaranteed for every entry, so this is skipped when empty.
+	if entry.AttestationLoS != "" {
+		merged, err := mergeAttestationLoS(data, entry.AttestationLoS)
+		if err != nil {
+			h.logger.Warn("failed to merge attestation_los into metadata document",
+				zap.String("vct", entry.VCT),
+				zap.Error(err),
+			)
+		} else {
+			data = merged
+		}
+	}
+
+	sum := sha256.Sum256(data)
+	doc.body = data
+	doc.etag = `"` + hex.EncodeToString(sum[:]) + `"`
+	return doc
+}
+
+// hasEmbeddableImages reports whether data still references images by URL.
+func hasEmbeddableImages(data []byte) bool {
+	var doc map[string]interface{}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false
+	}
+	return len(embed.DefaultURLExtractor(doc)) > 0
+}
+
+// etagMatches reports whether an If-None-Match header selects etag, using
+// the weak comparison RFC 9110 section 13.1.2 prescribes for that header.
+func etagMatches(ifNoneMatch []string, etag string) bool {
+	for _, value := range ifNoneMatch {
+		// "*" is a wildcard only as the whole field value; inside an
+		// entity-tag it is an ordinary character.
+		if strings.TrimSpace(value) == "*" {
+			return true
+		}
+		for _, candidate := range strings.Split(value, ",") {
+			if strings.TrimPrefix(strings.TrimSpace(candidate), "W/") == etag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mergeAttestationLoS decodes a raw VCTM/MDDL JSON document as an object,

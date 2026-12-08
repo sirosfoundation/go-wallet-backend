@@ -37,6 +37,9 @@ type metadataCacheEntry struct {
 
 const defaultMetadataCacheTTL = 5 * time.Minute
 
+// maxMetadataCacheEntries is the maximum number of issuers held in the cache.
+const maxMetadataCacheEntries = 1024
+
 func newIssuerMetadataCache(disabled bool) *issuerMetadataCache {
 	return &issuerMetadataCache{
 		entries:  make(map[string]*metadataCacheEntry),
@@ -75,6 +78,20 @@ func (c *issuerMetadataCache) put(issuerURL string, m *metadata.IssuerMetadata) 
 	for url, entry := range c.entries {
 		if now.Sub(entry.fetchedAt) > c.ttl {
 			delete(c.entries, url)
+		}
+	}
+
+	// At capacity, evict the entries closest to expiry
+	if _, ok := c.entries[issuerURL]; !ok {
+		for len(c.entries) >= maxMetadataCacheEntries {
+			var oldestURL string
+			var oldest time.Time
+			for url, entry := range c.entries {
+				if oldestURL == "" || entry.fetchedAt.Before(oldest) {
+					oldestURL, oldest = url, entry.fetchedAt
+				}
+			}
+			delete(c.entries, oldestURL)
 		}
 	}
 
