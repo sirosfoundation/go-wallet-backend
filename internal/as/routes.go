@@ -194,6 +194,7 @@ func (m *ASModule) RegisterRoutes(auth *gin.RouterGroup) {
 		TTLFunc:         func(aud string) time.Duration { return m.Config.GetTokenTTL(aud) },
 		Audiences:       m.Config.Audiences,
 		Blacklist:       m.Blacklist,
+		Tenants:         tenants,
 		InsecureCookies: m.Config.InsecureCookies,
 		Logger:          m.Logger,
 	})

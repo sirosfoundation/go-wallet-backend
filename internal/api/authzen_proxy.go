@@ -280,7 +280,7 @@ func (h *AuthZENProxyHandler) Evaluate(c *gin.Context) {
 	}
 
 	// Get the PDP URL for this tenant
-	pdpURL, err := h.getPDPURL(ctx, tenantID)
+	pdpURL, registrationPolicyMode, err := h.tenantTrust(ctx, tenantID)
 	if err != nil {
 		h.logger.Error("tenant lookup failed",
 			zap.String("tenant_id", tenantID),
@@ -325,7 +325,7 @@ func (h *AuthZENProxyHandler) Evaluate(c *gin.Context) {
 		zap.Bool("decision", resp.Decision),
 	)
 
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, withRegistrationPolicyMode(&req, resp, registrationPolicyMode))
 }
 
 // Resolve handles POST /v1/resolve
@@ -1307,6 +1307,20 @@ func (h *AuthZENProxyHandler) TenantLookup() TenantLookup { return h.tenantLooku
 //
 // Returns an error if tenant lookup fails and FailOpenOnTenantLookupError is false.
 func (h *AuthZENProxyHandler) getPDPURL(ctx context.Context, tenantID string) (string, error) {
+	pdpURL, _, err := h.tenantTrust(ctx, tenantID)
+	return pdpURL, err
+}
+
+// tenantTrust returns the PDP URL and the registration policy mode for the
+// given tenant. The PDP URL is the tenant's own (TrustConfig.PDPURL) or the
+// global one. The mode is the tenant's effective setting, empty when the
+// tenant has none.
+//
+// Returns an error if tenant lookup fails and FailOpenOnTenantLookupError is
+// false. When it is true, the global PDP URL is used and the mode is
+// "enforce": a tenant setting that cannot be read is treated as the strictest.
+func (h *AuthZENProxyHandler) tenantTrust(ctx context.Context, tenantID string) (string, domain.RegistrationPolicyMode, error) {
+	var mode domain.RegistrationPolicyMode
 	// Try to get per-tenant configuration if tenant lookup is available
 	if h.tenantLookup != nil && tenantID != "" {
 		tenant, err := h.tenantLookup.GetByID(ctx, domain.TenantID(tenantID))
@@ -1316,19 +1330,61 @@ func (h *AuthZENProxyHandler) getPDPURL(ctx context.Context, tenantID string) (s
 				zap.Error(err))
 			// Fail closed by default - return error unless configured to fail open
 			if !h.cfg.FailOpenOnTenantLookupError {
-				return "", fmt.Errorf("tenant lookup failed: %w", err)
+				return "", "", fmt.Errorf("tenant lookup failed: %w", err)
 			}
 			// Fall through to global config if fail-open is enabled
-		} else if tenant != nil && tenant.TrustConfig.PDPURL != "" {
-			h.logger.Debug("using per-tenant PDP URL",
-				zap.String("tenant_id", tenantID),
-				zap.String("pdp_url", tenant.TrustConfig.PDPURL))
-			return tenant.TrustConfig.PDPURL, nil
+			mode = domain.RegistrationPolicyEnforce
+		} else if tenant != nil {
+			mode = tenant.TrustConfig.RegistrationPolicyMode.Effective()
+			if tenant.TrustConfig.PDPURL != "" {
+				h.logger.Debug("using per-tenant PDP URL",
+					zap.String("tenant_id", tenantID),
+					zap.String("pdp_url", tenant.TrustConfig.PDPURL))
+				return tenant.TrustConfig.PDPURL, mode, nil
+			}
 		}
 	}
 
 	// Fall back to global PDP URL
-	return h.cfg.PDPURL, nil
+	return h.cfg.PDPURL, mode, nil
+}
+
+// actionCredentialVerifier is the AuthZEN action name of a verifier trust
+// evaluation.
+const actionCredentialVerifier = "credential-verifier"
+
+// verifierEvaluationResponse is the /v1/evaluate response for a verifier
+// trust evaluation: the PDP's response with the tenant's registration policy
+// mode added to the context.
+type verifierEvaluationResponse struct {
+	Decision bool                       `json:"decision"`
+	Context  *verifierEvaluationContext `json:"context,omitempty"`
+}
+
+// verifierEvaluationContext is the PDP's response context plus the member the
+// proxy sets from the tenant configuration.
+type verifierEvaluationContext struct {
+	*gotrust.EvaluationResponseContext
+	// RegistrationPolicyMode is the tenant's registration policy mode (off,
+	// notify or enforce). The engine applies the stricter of this value and
+	// its deployment setting.
+	RegistrationPolicyMode domain.RegistrationPolicyMode `json:"registration_policy_mode,omitempty"`
+}
+
+// withRegistrationPolicyMode returns the response body for an evaluation of
+// req: the PDP's response, and for a verifier evaluation of a tenant with a
+// registration policy mode, that mode in context.registration_policy_mode.
+func withRegistrationPolicyMode(req *gotrust.EvaluationRequest, resp *gotrust.EvaluationResponse, mode domain.RegistrationPolicyMode) interface{} {
+	if mode == "" || resp == nil || getActionName(req) != actionCredentialVerifier {
+		return resp
+	}
+	return &verifierEvaluationResponse{
+		Decision: resp.Decision,
+		Context: &verifierEvaluationContext{
+			EvaluationResponseContext: resp.Context,
+			RegistrationPolicyMode:    mode,
+		},
+	}
 }
 
 // getActionName safely extracts the action name from a request.

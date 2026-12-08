@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sirosfoundation/go-siros-set/set"
+	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
 )
 
@@ -236,6 +238,24 @@ func TestAdminHandlers_CreateTenant(t *testing.T) {
 		}
 	})
 
+	t.Run("create with registration_policy_mode", func(t *testing.T) {
+		for mode, want := range map[string]int{"notify": http.StatusCreated, "bogus": http.StatusBadRequest} {
+			body := `{"id": "reg-` + mode + `", "name": "Reg", "trust_config": {"registration_policy_mode": "` + mode + `"}}`
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/admin/tenants", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Errorf("mode %q: status %d, want %d: %s", mode, w.Code, want, w.Body.String())
+			}
+			var tenant TenantResponse
+			_ = json.Unmarshal(w.Body.Bytes(), &tenant)
+			if want == http.StatusCreated && (tenant.TrustConfig == nil || tenant.TrustConfig.RegistrationPolicyMode != mode) {
+				t.Errorf("mode %q: trust_config = %+v", mode, tenant.TrustConfig)
+			}
+		}
+	})
+
 	t.Run("create with trust_config pdp_url", func(t *testing.T) {
 		body := `{"id": "pdp-tenant", "name": "PDP Tenant", "trust_config": {"pdp_url": "https://pdp.example.com"}}`
 		w := httptest.NewRecorder()
@@ -392,6 +412,96 @@ func TestAdminHandlers_UpdateTenant(t *testing.T) {
 		}
 		if tenant.TrustConfig.TrustTTL != 300 {
 			t.Errorf("Expected trust_ttl 300, got %d", tenant.TrustConfig.TrustTTL)
+		}
+	})
+
+	t.Run("pdp_url is kept when omitted and cleared by an empty string", func(t *testing.T) {
+		put := func(trustConfig string) TenantResponse {
+			t.Helper()
+			body := `{"id": "update-test", "name": "Updated Name", "trust_config": ` + trustConfig + `}`
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, "/admin/tenants/update-test", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			var tenant TenantResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &tenant); err != nil {
+				t.Fatal(err)
+			}
+			return tenant
+		}
+		put(`{"pdp_url": "https://pdp.example.com"}`)
+
+		got := put(`{"registration_policy_mode": "enforce"}`)
+		if got.TrustConfig == nil || got.TrustConfig.PDPURL != "https://pdp.example.com" {
+			t.Fatalf("a mode-only update must keep pdp_url, got %+v", got.TrustConfig)
+		}
+		if got.TrustConfig.RegistrationPolicyMode != "enforce" {
+			t.Errorf("mode = %q, want enforce", got.TrustConfig.RegistrationPolicyMode)
+		}
+
+		got = put(`{"pdp_url": ""}`)
+		if got.TrustConfig == nil || got.TrustConfig.PDPURL != "" {
+			t.Fatalf("an empty pdp_url must clear it, got %+v", got.TrustConfig)
+		}
+		if got.TrustConfig.RegistrationPolicyMode != "enforce" {
+			t.Errorf("clearing pdp_url must keep the mode, got %q", got.TrustConfig.RegistrationPolicyMode)
+		}
+		put(`{"registration_policy_mode": ""}`)
+	})
+
+	t.Run("registration_policy_mode", func(t *testing.T) {
+		put := func(trustConfig string) (int, TenantResponse) {
+			body := `{"id": "update-test", "name": "Updated Name", "trust_config": ` + trustConfig + `}`
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, "/admin/tenants/update-test", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(w, req)
+			var tenant TenantResponse
+			_ = json.Unmarshal(w.Body.Bytes(), &tenant)
+			return w.Code, tenant
+		}
+		stored := func() domain.RegistrationPolicyMode {
+			tenant, err := handlers.store.Tenants().GetByID(context.Background(), "update-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tenant.TrustConfig.RegistrationPolicyMode
+		}
+
+		code, tenant := put(`{"registration_policy_mode": "enforce"}`)
+		if code != http.StatusOK || tenant.TrustConfig == nil || tenant.TrustConfig.RegistrationPolicyMode != "enforce" {
+			t.Fatalf("set enforce: status %d, trust_config %+v", code, tenant.TrustConfig)
+		}
+		if stored() != domain.RegistrationPolicyEnforce {
+			t.Errorf("stored mode = %q, want enforce", stored())
+		}
+
+		// An update without the member keeps the stored value.
+		if code, _ := put(`{"trust_ttl": 600}`); code != http.StatusOK || stored() != domain.RegistrationPolicyEnforce {
+			t.Errorf("update without the member: status %d, stored mode %q, want enforce", code, stored())
+		}
+
+		// An unknown value is refused and the stored value stays.
+		if code, _ := put(`{"registration_policy_mode": "strict"}`); code != http.StatusBadRequest || stored() != domain.RegistrationPolicyEnforce {
+			t.Errorf("unknown value: status %d, stored mode %q, want 400 and enforce", code, stored())
+		}
+
+		// A request refused for another member leaves the stored value as it is.
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/admin/tenants/update-test", bytes.NewBufferString(
+			`{"id": "update-test", "name": "Refused", "trust_config": {"registration_policy_mode": "off"}, "oidc_gate": {"mode": "bogus"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || stored() != domain.RegistrationPolicyEnforce {
+			t.Errorf("refused update: status %d, stored mode %q, want 400 and enforce", w.Code, stored())
+		}
+
+		// An empty string clears the tenant setting.
+		if code, _ := put(`{"registration_policy_mode": ""}`); code != http.StatusOK || stored() != "" {
+			t.Errorf("clear: status %d, stored mode %q, want 200 and empty", code, stored())
 		}
 	})
 }
