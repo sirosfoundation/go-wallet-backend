@@ -38,7 +38,13 @@ func keepaliveHarnessWindow(t *testing.T, window time.Duration) (*websocket.Conn
 func keepaliveHarnessConn(t *testing.T, window time.Duration, wrap func(net.Conn) net.Conn) (*websocket.Conn, *Session, <-chan struct{}) {
 	t.Helper()
 	m := NewManager(&config.Config{JWT: config.JWTConfig{Secret: "s", Issuer: "i"}}, zap.NewNop())
-	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	// Buffer sizes as in NewManager: with them set, gorilla reads through the
+	// connection Hijack returned (the activityConn), which is what is under test.
+	up := websocket.Upgrader{
+		ReadBufferSize:  4096,
+		WriteBufferSize: 4096,
+		CheckOrigin:     func(*http.Request) bool { return true },
+	}
 	sessCh := make(chan *Session, 1)
 	done := make(chan struct{})
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
