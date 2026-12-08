@@ -15,6 +15,7 @@ import (
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/tokengate"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 )
 
 // ProxyService handles HTTP proxy requests for the wallet
@@ -62,6 +63,9 @@ func NewProxyService(cfg *config.Config, logger *zap.Logger) *ProxyService {
 		logger: logger.Named("proxy-service"),
 	}
 }
+
+// maxProxyResponseBytes is the maximum upstream response body size (10 MiB).
+const maxProxyResponseBytes = httplimit.MaxResponseBodyBytes
 
 // binaryExtensionRegex matches common binary file extensions
 var binaryExtensionRegex = regexp.MustCompile(`\.(png|jpe?g|gif|webp|bmp|tiff?|ico)(\?.*)?$`)
@@ -159,10 +163,19 @@ func (s *ProxyService) Execute(ctx context.Context, req *ProxyRequest) (*ProxyRe
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// Read the response body
-	body, err := io.ReadAll(resp.Body)
+	// Read the response body, one byte past the limit to detect an oversized one
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyResponseBytes+1))
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+	if len(body) > maxProxyResponseBytes {
+		s.logger.Warn("Proxy response exceeds size limit", zap.Int("limit", maxProxyResponseBytes))
+		return &ProxyResponse{
+			Status: 502,
+			Headers: map[string]string{
+				"X-Proxy-Error": fmt.Sprintf("upstream response exceeds maximum size of %d bytes", maxProxyResponseBytes),
+			},
+		}, nil, nil
 	}
 
 	// Convert response headers to map

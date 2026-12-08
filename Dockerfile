@@ -29,7 +29,7 @@ RUN go mod download
 COPY . .
 
 # Build with version information
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=linux go build -tags nomsgpack \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
     -o server ./cmd/server
 

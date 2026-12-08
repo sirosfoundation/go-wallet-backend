@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -604,6 +605,58 @@ func TestNewHandlers_MetadataCacheDisabledWiring(t *testing.T) {
 		hs := NewHandlersWithStore(&service.Services{}, nil, cfg, zap.NewNop(), []string{"test"})
 		if hs.metadataCache.disabled != disabled {
 			t.Errorf("NewHandlersWithStore disabled = %v, want %v", hs.metadataCache.disabled, disabled)
+		}
+	}
+}
+
+// fillMetadataCache inserts n entries (issuer-0 .. issuer-n-1) whose fetch
+// times increase with the index and end just before now.
+func fillMetadataCache(c *issuerMetadataCache, n int) {
+	base := time.Now().Add(-time.Duration(n) * time.Millisecond)
+	for i := 0; i < n; i++ {
+		url := fmt.Sprintf("https://issuer-%d.example", i)
+		c.put(url, &metadata.IssuerMetadata{CredentialIssuer: url})
+		if e, ok := c.entries[url]; ok {
+			e.fetchedAt = base.Add(time.Duration(i) * time.Millisecond)
+		}
+	}
+}
+
+func TestIssuerMetadataCache_EntryCap(t *testing.T) {
+	cache := newIssuerMetadataCache(false)
+	const extra = 10
+	fillMetadataCache(cache, maxMetadataCacheEntries+extra)
+
+	if n := len(cache.entries); n != maxMetadataCacheEntries {
+		t.Fatalf("cache holds %d entries, want %d", n, maxMetadataCacheEntries)
+	}
+	// The oldest entries made room; the newest is served.
+	if _, ok := cache.get("https://issuer-0.example"); ok {
+		t.Error("oldest entry is still cached")
+	}
+	if _, ok := cache.get(fmt.Sprintf("https://issuer-%d.example", maxMetadataCacheEntries+extra-1)); !ok {
+		t.Error("newest entry is not served")
+	}
+}
+
+func TestIssuerMetadataCache_ExpiredEntriesEvictedFirst(t *testing.T) {
+	cache := newIssuerMetadataCache(false)
+	fillMetadataCache(cache, maxMetadataCacheEntries)
+
+	// issuer-0 is the oldest live entry; issuer-1..5 are expired.
+	const expired = 5
+	for i := 1; i <= expired; i++ {
+		cache.entries[fmt.Sprintf("https://issuer-%d.example", i)].fetchedAt = time.Now().Add(-2 * cache.ttl)
+	}
+
+	cache.put("https://new.example", &metadata.IssuerMetadata{CredentialIssuer: "https://new.example"})
+
+	if n, want := len(cache.entries), maxMetadataCacheEntries-expired+1; n != want {
+		t.Errorf("cache holds %d entries, want %d", n, want)
+	}
+	for _, url := range []string{"https://issuer-0.example", "https://new.example"} {
+		if _, ok := cache.get(url); !ok {
+			t.Errorf("live entry %s is not served", url)
 		}
 	}
 }

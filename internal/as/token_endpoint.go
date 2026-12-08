@@ -11,7 +11,9 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/tokengate"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/middleware"
 )
 
 // TokenBlacklistChecker is the token blacklist capability this package
@@ -114,6 +116,7 @@ type tokenDeps struct {
 	ttlFunc   func(string) time.Duration
 	audiences []string
 	blacklist TokenBlacklistChecker
+	tenants   middleware.TenantLookup
 	logger    *zap.Logger
 	// gate refuses tokens issued before the user's SID-AUTH-06 cut-off (nil: none).
 	gate *tokengate.Gate
@@ -141,8 +144,11 @@ type TokenEndpointConfig struct {
 	// token - see #381/#382. Blacklist is consulted by every path: delegation
 	// checks the parent token; the session-cookie paths check that the
 	// session's owner has not been revoked (account deletion).
-	Audiences       []string
-	Blacklist       TokenBlacklistChecker
+	Audiences []string
+	Blacklist TokenBlacklistChecker
+	// Tenants supplies the tenant's registration policy mode, which every
+	// token issued for one tenant carries in registration_policy_mode.
+	Tenants         middleware.TenantLookup
 	InsecureCookies bool
 	// Gate refuses tokens issued before the user's SID-AUTH-06 cut-off (nil: none).
 	Gate   *tokengate.Gate
@@ -167,6 +173,7 @@ func TokenEndpointHandler(cfg TokenEndpointConfig) gin.HandlerFunc {
 		ttlFunc:   cfg.TTLFunc,
 		audiences: cfg.Audiences,
 		blacklist: blacklistOrNoop(cfg.Blacklist),
+		tenants:   cfg.Tenants,
 		logger:    cfg.Logger,
 		gate:      cfg.Gate,
 	}
@@ -510,7 +517,8 @@ func issueToken(
 	}
 
 	// Issue signed access token.
-	tokenStr, err := deps.issuer.Issue(mintSub, audience, tenantID, tac, acr)
+	tokenStr, err := deps.issuer.IssueWithTenantPolicy(mintSub, audience, tenantID, tac, acr,
+		registrationPolicyMode(c.Request.Context(), deps, tenantID))
 	if err != nil {
 		deps.logger.Error("token issuance failed", zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "token issuance failed"})
@@ -531,6 +539,25 @@ func issueToken(
 		TokenType:   "Bearer",
 		ExpiresIn:   int(ttl.Seconds()),
 	})
+}
+
+// registrationPolicyMode returns the registration policy mode to stamp into
+// a token for tenantID: the tenant's effective setting, empty when the tenant
+// has none or the token is not for one tenant. A tenant that cannot be read
+// gives "enforce", the strictest mode.
+func registrationPolicyMode(ctx context.Context, deps *tokenDeps, tenantID string) domain.RegistrationPolicyMode {
+	if deps.tenants == nil || tenantID == "" || tenantID == "*" {
+		return ""
+	}
+	tenant, err := deps.tenants.GetByID(ctx, domain.TenantID(tenantID))
+	if err != nil || tenant == nil {
+		deps.logger.Warn("tenant lookup failed, issuing token with registration policy mode enforce",
+			zap.String("tenant_id", tenantID),
+			zap.Error(err),
+		)
+		return domain.RegistrationPolicyEnforce
+	}
+	return tenant.TrustConfig.RegistrationPolicyMode.Effective()
 }
 
 // RegisterTokenEndpoint registers POST /auth/token on the given router group.

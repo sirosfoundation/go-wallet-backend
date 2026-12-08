@@ -51,6 +51,47 @@ type TrustConfig struct {
 	// TrustTTL is how long trust evaluations remain valid (in seconds).
 	// Default: 86400 (24 hours)
 	TrustTTL int `json:"trust_ttl,omitempty" bson:"trust_ttl" gorm:"column:trust_ttl;default:86400"`
+
+	// RegistrationPolicyMode is the tenant's policy for verifier requests
+	// that go beyond the verifier's registration certificate (WRPRC), or
+	// that come without one. The engine applies the stricter of this value
+	// and its deployment setting. Empty leaves the deployment setting alone.
+	RegistrationPolicyMode RegistrationPolicyMode `json:"registration_policy_mode,omitempty" bson:"registration_policy_mode,omitempty" gorm:"column:registration_policy_mode"`
+}
+
+// RegistrationPolicyMode selects what the wallet engine does when a verifier
+// requests more than its registration certificate covers, or presents none.
+type RegistrationPolicyMode string
+
+const (
+	// RegistrationPolicyOff performs no registration check.
+	RegistrationPolicyOff RegistrationPolicyMode = "off"
+	// RegistrationPolicyNotify reports findings to the user and proceeds.
+	RegistrationPolicyNotify RegistrationPolicyMode = "notify"
+	// RegistrationPolicyEnforce refuses the request before asking the user.
+	RegistrationPolicyEnforce RegistrationPolicyMode = "enforce"
+)
+
+// ParseRegistrationPolicyMode returns the mode named by s. It accepts the
+// empty string (no tenant setting), "off", "notify" and "enforce".
+func ParseRegistrationPolicyMode(s string) (RegistrationPolicyMode, error) {
+	switch m := RegistrationPolicyMode(s); m {
+	case "", RegistrationPolicyOff, RegistrationPolicyNotify, RegistrationPolicyEnforce:
+		return m, nil
+	default:
+		return "", fmt.Errorf("registration_policy_mode must be one of off, notify, enforce; got %q", s)
+	}
+}
+
+// Effective returns the mode to act on: the stored value when it is a known
+// mode or empty, and "notify" for any other stored value.
+func (m RegistrationPolicyMode) Effective() RegistrationPolicyMode {
+	switch m {
+	case "", RegistrationPolicyOff, RegistrationPolicyNotify, RegistrationPolicyEnforce:
+		return m
+	default:
+		return RegistrationPolicyNotify
+	}
 }
 
 // OIDCGateMode defines which endpoints require OIDC pre-authentication
