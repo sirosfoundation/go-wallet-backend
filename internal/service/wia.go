@@ -22,6 +22,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/audit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/signing"
 )
 
@@ -394,7 +395,7 @@ func (s *WIAService) GenerateWIA(ctx context.Context, tenantID domain.TenantID, 
 		s.emitAuditFailure("pop_invalid", err)
 		return "", fmt.Errorf("%w: %v", ErrWIAPopInvalid, err)
 	}
-	popKey, err := jwk.ParseECPublicKey(cnfJWK)
+	popKey, err := jwk.ParsePublicKey(cnfJWK)
 	if err != nil {
 		s.emitAuditFailure("pop_invalid", err)
 		return "", fmt.Errorf("%w: %v", ErrWIAPopInvalid, err)
@@ -707,6 +708,19 @@ func (s *WIAService) applyAssurance(ctx context.Context, jkt string, att *wiaAtt
 	return nil
 }
 
+// popAlgorithms is the Set of algorithms a WIA-PoP may be signed with, from
+// wallet_provider.wia.pop_algorithms. It is this use's own list: what the
+// wallet provider signs with, and what an attested key may be, are configured
+// separately.
+func (s *WIAService) popAlgorithms() sigalg.Set {
+	set, err := sigalg.SetOrDefault(s.cfg.WalletProvider.WIA.PopAlgorithms)
+	if err != nil {
+		// Config.Validate refuses such a list; accept nothing if it got here.
+		return sigalg.Set{}
+	}
+	return set
+}
+
 // validatePop validates the WIA-PoP JWT and extracts the cnf key.
 func (s *WIAService) validatePop(popJWT string, expectedNonce string) (map[string]interface{}, error) {
 	// Parse without verification first to extract the self-signed JWK from the header.
@@ -735,19 +749,26 @@ func (s *WIAService) validatePop(popJWT string, expectedNonce string) (map[strin
 	}
 
 	// Parse the public key from JWK for signature verification
-	pubKey, err := jwk.ParseECPublicKey(jwkMap)
+	pubKey, err := jwk.ParsePublicKey(jwkMap)
 	if err != nil {
 		return nil, fmt.Errorf("parse pop jwk: %w", err)
 	}
+	popAlgs := s.popAlgorithms()
 
 	// Now verify the signature
 	claims := &WIAPopClaims{}
 	_, err = jwt.ParseWithClaims(popJWT, claims, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodECDSA); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		// The key decides the algorithm: alg must name it, and this use must
+		// accept it.
+		alg, err := sigalg.ForJWS(t.Method.Alg(), pubKey)
+		if err != nil {
+			return nil, err
+		}
+		if !popAlgs.Has(alg) {
+			return nil, fmt.Errorf("%s is not accepted for a WIA-PoP", alg.Name)
 		}
 		return pubKey, nil
-	}, jwt.WithValidMethods([]string{"ES256"}),
+	}, jwt.WithValidMethods(popAlgs.JWSNames()),
 		jwt.WithLeeway(config.JWTLeeway))
 	if err != nil {
 		return nil, fmt.Errorf("pop signature verification: %w", err)

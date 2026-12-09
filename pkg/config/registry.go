@@ -351,7 +351,7 @@ const RegistryAudience = "wallet-registry"
 // registry section and, with registry.require_auth, the as.* fields for the shared go-tokenauth
 // validator. It applies whether or not the AS runs in this process (as.enabled may be false).
 //
-// The registry accepts AS-issued ES256 tokens only, validated through
+// The registry accepts AS-issued tokens only (ES256, ES384 or EdDSA, after the AS key), validated through
 // <as.external_url>/auth/.well-known/jwks.json. as.legacy.enabled=true is refused as in
 // Config.Validate (registry-only processes do not run it), and a deprecated registry.yaml `jwt`
 // secret is ignored with a warning (see ApplyLegacyRegistryConfig).
