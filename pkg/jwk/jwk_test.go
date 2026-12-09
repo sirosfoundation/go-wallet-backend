@@ -1,6 +1,7 @@
 package jwk
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/gematik/zero-lab/go/brainpool"
@@ -306,5 +308,62 @@ func TestFromPublicKey_Unsupported(t *testing.T) {
 	}
 	if isBrainpool(elliptic.P224()) {
 		t.Error("P-224 reported as Brainpool")
+	}
+}
+
+// A key member has one accepted encoding. Base64url leaves unused bits in the
+// last character; a value that sets them decodes to the same key and would
+// give it a second thumbprint, so it is refused.
+func TestParsePublicKey_NonCanonicalBase64(t *testing.T) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	// respell returns s with the unused low bits of its last character set.
+	respell := func(s string) string {
+		last := strings.IndexByte(alphabet, s[len(s)-1])
+		return s[:len(s)-1] + string(alphabet[last|1])
+	}
+	tested := map[string]bool{}
+	defer func() {
+		for _, kty := range []string{"EC", "OKP", "AKP"} {
+			if !tested[kty] {
+				t.Errorf("no %s key was tested", kty)
+			}
+		}
+	}()
+	for _, name := range []string{"ES256", "ES512", "Ed25519", "ML-DSA-44", "ML-DSA-65", "BP512R1"} {
+		m, err := FromPublicKey(sigalgtest.GenerateKey(t, name).Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, member := range []string{"x", "y", "pub"} {
+			v, ok := m[member].(string)
+			if !ok {
+				continue
+			}
+			if len(v)%4 == 0 {
+				continue // every bit is used: the value has one spelling
+			}
+			tested[m["kty"].(string)] = true
+			alt := respell(v)
+			if alt == v {
+				t.Fatalf("%s %s: no unused bits to set", name, member)
+			}
+			// The fixture is a second spelling of the same bytes.
+			a, _ := base64.RawURLEncoding.DecodeString(v)
+			b, err := base64.RawURLEncoding.DecodeString(alt)
+			if err != nil || !bytes.Equal(a, b) {
+				t.Fatalf("%s %s: fixture does not decode to the same bytes (%v)", name, member, err)
+			}
+			changed := map[string]interface{}{}
+			for k, val := range m {
+				changed[k] = val
+			}
+			changed[member] = alt
+			if _, err := ParsePublicKey(changed); err == nil {
+				t.Errorf("%s: a second spelling of %s was accepted", name, member)
+			}
+			if tp, err := Thumbprint(changed); err == nil {
+				t.Errorf("%s: a second spelling of %s got thumbprint %s", name, member, tp)
+			}
+		}
 	}
 }
