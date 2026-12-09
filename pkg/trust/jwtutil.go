@@ -297,6 +297,9 @@ var jwtAlgs atomic.Pointer[sigalg.Set]
 // the RSA algorithms golang-jwt implements.
 func SetJWTAlgorithms(s sigalg.Set) { jwtAlgs.Store(&s) }
 
+// JWTAlgorithms returns the list SetJWTAlgorithms installed, or the default.
+func JWTAlgorithms() sigalg.Set { return acceptedJWTAlgs() }
+
 func acceptedJWTAlgs() sigalg.Set {
 	if s := jwtAlgs.Load(); s != nil {
 		return *s

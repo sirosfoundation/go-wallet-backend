@@ -25,6 +25,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/issuermetadata"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/middleware"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
 )
 
 // audienceWalletBackend is the token audience of this backend's own API.
@@ -383,6 +384,10 @@ type EngineProvider struct {
 // If issuerLookup is non-nil, the OID4VCI handler will enrich fetchMetadata results
 // with the registered-issuer record from backend storage (same data as /v1/resolve).
 func NewEngineProvider(cfg *config.Config, logger *zap.Logger, store storage.VerifierStore, sharedResolver *issuermetadata.Resolver, issuerLookup wsengine.CredentialIssuerLookup) (*EngineProvider, error) {
+	// The engine verifies JWTs through pkg/trust; in engine-only mode nothing
+	// else installs trust.jwt_algorithms.
+	trust.SetJWTAlgorithms(*trustJWTAlgorithms(cfg))
+
 	// Create WebSocket manager
 	manager := wsengine.NewManager(cfg, logger)
 
