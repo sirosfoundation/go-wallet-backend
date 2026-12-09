@@ -4,6 +4,39 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.26.0:start -->
+## [v0.26.0] - 2026-12-08
+
+### Added
+- Tenant registration policy mode for verifier evaluations, allowing tenants to control how registration policies are enforced. The mode is also exposed as a claim in access tokens (#593)
+
+### Changed
+- Admin API now binds to `server.admin_host` instead of the main server host, enabling separate network interfaces for administrative operations (#562)
+- Trust evaluations without a configured PDP now explicitly deny access rather than leaving the decision ambiguous (#563)
+- Admin API preserves existing `pdp_url` when tenant updates omit it, preventing accidental removal of PDP configuration (#593)
+
+### Fixed
+- MongoDB user lookups now query by the complete `_id` field, allowing the `_id` index to serve queries efficiently instead of scanning collections (#583)
+- Tenant cache now retains the newest lookup and deep-copies BSON documents to prevent data races (#585)
+- Response size limits now correctly account for data after the JSON value, preventing unbounded memory growth (#586)
+- Registry type metadata cache properly releases closed handlers and matches `If-None-Match` wildcards exactly (#590)
+- Tagged binary decoder only takes the fast path for strict JSON and base64url text, fixing edge cases in other formats (#588)
+- Failed tenant updates no longer corrupt stored tenant data; sync operations now properly clear the registration policy mode (#593)
+- Wallet provider status list tokens are signed once per lifetime and advertise remaining lifetime as `max-age`, reducing CPU overhead (#587, #590)
+
+### Security
+- Upstream response bodies and metadata caches are now bounded to prevent memory exhaustion attacks (#586)
+- Updated gorilla/websocket dependency to address GO-2026-6278 vulnerability (#596)
+
+### Performance
+- User reads skip fetching the private-data blob where unused, reducing database load (#584)
+- Private-data API responses now stream and decode tagged forms directly without intermediate copies (#588)
+- Tenant lookups are cached for five seconds, dramatically reducing database queries for multi-request operations (#585)
+- Registry type metadata is served from a per-entry cache with ETag support, eliminating redundant serialization (#590)
+- AuthZEN proxy reads tenant PDP configuration through the shared tenant cache instead of direct database queries (#590)
+- Build now uses `nomsgpack` tag and documents `GOMEMLIMIT` for better memory management in constrained environments (#589)
+<!-- release-notes:v0.26.0:end -->
+
 <!-- release-notes:v0.25.5:start -->
 ## [v0.25.5] - 2026-11-19
 
