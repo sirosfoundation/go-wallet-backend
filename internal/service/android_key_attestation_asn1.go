@@ -61,6 +61,7 @@ const (
 const (
 	androidAlgorithmEC     = 3
 	androidCurveP256       = 1
+	androidCurveP384       = 2
 	androidOriginGenerated = 0
 	androidPurposeSign     = 2
 )

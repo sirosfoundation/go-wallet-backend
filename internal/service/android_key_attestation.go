@@ -346,8 +346,12 @@ func (v *AndroidKeyAttestationVerifier) Verify(ctx context.Context, in *Instance
 
 	// Binding to the PoP key: the attested key IS the WIA key.
 	leafKey, ok := certs[0].PublicKey.(*ecdsa.PublicKey)
-	if !ok || leafKey.Curve != elliptic.P256() || in.PoPKey == nil || !leafKey.Equal(in.PoPKey) {
+	if !ok || in.PoPKey == nil || !leafKey.Equal(in.PoPKey) {
 		return nil, androidInvalid("attested key is not the WIA-PoP key")
+	}
+	wantCurve, ok := androidCurveOf(leafKey.Curve)
+	if !ok {
+		return nil, androidInvalid("attested key is on an unsupported curve")
 	}
 	want := InstanceKeyAttestationChallenge(in.WIAChallenge)
 	if subtle.ConstantTimeCompare(kd.Challenge, want) != 1 {
@@ -356,8 +360,8 @@ func (v *AndroidKeyAttestationVerifier) Verify(ctx context.Context, in *Instance
 	if kd.TEE.Algorithm != nil && *kd.TEE.Algorithm != androidAlgorithmEC {
 		return nil, androidInvalid("attested algorithm is not EC")
 	}
-	if kd.TEE.EcCurve != nil && *kd.TEE.EcCurve != androidCurveP256 {
-		return nil, androidInvalid("attested curve is not P-256")
+	if kd.TEE.EcCurve != nil && *kd.TEE.EcCurve != wantCurve {
+		return nil, androidInvalid("attested curve is not the curve of the attested key")
 	}
 
 	// Where the key lives: both levels must be hardware, and the weaker wins.
@@ -677,4 +681,18 @@ func (v *AndroidKeyAttestationVerifier) storedRecordPolicy(rec *domain.KeyAttest
 		}
 	}
 	return ""
+}
+
+// androidCurveOf returns the KeyMint EcCurve value of an attested key's curve.
+// These are the curves an instance key may be on; a further curve is one more
+// case here.
+func androidCurveOf(curve elliptic.Curve) (int, bool) {
+	switch curve {
+	case elliptic.P256():
+		return androidCurveP256, true
+	case elliptic.P384():
+		return androidCurveP384, true
+	default:
+		return 0, false
+	}
 }

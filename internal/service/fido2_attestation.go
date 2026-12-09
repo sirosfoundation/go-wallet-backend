@@ -203,12 +203,16 @@ func (s *FIDO2AttestationService) VerifyEvidence(ctx context.Context, req *FIDO2
 		return nil, fmt.Errorf("%w: parse credential public key: %v", ErrFIDO2AttestationInvalid, err)
 	}
 	ec2Key, ok := pubKeyAny.(webauthncose.EC2PublicKeyData)
-	if !ok || ec2Key.Curve != int64(webauthncose.P256) {
-		return nil, fmt.Errorf("%w: unsupported credential key type (only EC P-256 supported)", ErrFIDO2AttestationInvalid)
+	if !ok {
+		return nil, fmt.Errorf("%w: unsupported credential key type (only EC keys are supported)", ErrFIDO2AttestationInvalid)
+	}
+	crv, err := fido2EC2Curve(ec2Key)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrFIDO2AttestationInvalid, err)
 	}
 	keyThumbprint, err := jwk.Thumbprint(map[string]interface{}{
 		"kty": "EC",
-		"crv": "P-256",
+		"crv": crv,
 		"x":   base64.RawURLEncoding.EncodeToString(ec2Key.XCoord),
 		"y":   base64.RawURLEncoding.EncodeToString(ec2Key.YCoord),
 	})
@@ -256,4 +260,37 @@ func authDataFlagsAreSigned(format string) bool {
 		return true
 	}
 	return false
+}
+
+// fido2EC2Curves are the curves an attested FIDO2 credential key may be on:
+// the COSE curve, the COSE algorithm bound to it (RFC 9053 §2.1), the JWK crv
+// name and the coordinate width. A further curve is one more row.
+var fido2EC2Curves = []struct {
+	curve webauthncose.COSEEllipticCurve
+	alg   webauthncose.COSEAlgorithmIdentifier
+	crv   string
+	size  int
+}{
+	{webauthncose.P256, webauthncose.AlgES256, "P-256", 32},
+	{webauthncose.P384, webauthncose.AlgES384, "P-384", 48},
+}
+
+// fido2EC2Curve returns the JWK crv name of an attested EC2 credential key. The
+// key's algorithm must be the one bound to its curve, and its coordinates must
+// have the curve's width, so that the thumbprint derived from them is the one
+// the same key has as a JWK.
+func fido2EC2Curve(key webauthncose.EC2PublicKeyData) (string, error) {
+	for _, c := range fido2EC2Curves {
+		if key.Curve != int64(c.curve) {
+			continue
+		}
+		if key.Algorithm != int64(c.alg) {
+			return "", fmt.Errorf("credential key algorithm %d does not match its curve %s", key.Algorithm, c.crv)
+		}
+		if len(key.XCoord) != c.size || len(key.YCoord) != c.size {
+			return "", fmt.Errorf("credential key coordinates are not %d bytes for %s", c.size, c.crv)
+		}
+		return c.crv, nil
+	}
+	return "", fmt.Errorf("unsupported credential key curve %d", key.Curve)
 }

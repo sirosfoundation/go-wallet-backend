@@ -351,3 +351,13 @@ func duplicateExtension(t *testing.T, certDER, kd []byte) []byte {
 	}
 	return seq(seq(rebuilt), parts[1].FullBytes, parts[2].FullBytes)
 }
+
+// genKeyOn is genKey on an explicit curve.
+func genKeyOn(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}

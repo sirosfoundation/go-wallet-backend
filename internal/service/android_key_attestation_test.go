@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -326,9 +327,34 @@ func TestAndroidKey_AlgorithmAndCurveMismatchIsInvalid(t *testing.T) {
 	kd := h.goodKD()
 	kd.Algorithm = intp(1) // RSA
 	h.invalid(h.chain(kd, leafOpts{}), "algorithm")
+	// The attested curve must be the curve of the attested key.
 	kd = h.goodKD()
-	kd.Curve = intp(3) // P-384
+	kd.Curve = intp(androidCurveP384)
 	h.invalid(h.chain(kd, leafOpts{}), "curve")
+	kd = h.goodKD()
+	kd.Curve = intp(3) // P-521
+	h.invalid(h.chain(kd, leafOpts{}), "curve")
+}
+
+// A P-384 instance key attested as P-384 qualifies; attested as P-256 it does not.
+func TestAndroidKey_P384Key(t *testing.T) {
+	h := newAKHarness(t, nil)
+	h.pop = genKeyOn(t, elliptic.P384())
+	kd := h.goodKD()
+	kd.Curve = intp(androidCurveP384)
+	h.ok(h.chain(kd, leafOpts{}))
+
+	kd = h.goodKD() // claims P-256
+	h.invalid(h.chain(kd, leafOpts{}), "curve")
+}
+
+// A key on a curve outside the supported set is refused whatever is attested.
+func TestAndroidKey_P521KeyIsInvalid(t *testing.T) {
+	h := newAKHarness(t, nil)
+	h.pop = genKeyOn(t, elliptic.P521())
+	kd := h.goodKD()
+	kd.Curve = intp(3)
+	h.invalid(h.chain(kd, leafOpts{}), "unsupported curve")
 }
 
 func TestAndroidKey_AppAllowlist(t *testing.T) {
