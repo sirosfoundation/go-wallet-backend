@@ -339,8 +339,26 @@ func TestParsePublicKey_NonCanonicalBase64(t *testing.T) {
 			if !ok {
 				continue
 			}
+			// A line break, which the base64 decoder skips, is a second
+			// spelling of any value.
+			for _, alt := range []string{v[:1] + "\n" + v[1:], v + "\r\n", "\n" + v} {
+				if b, err := base64.RawURLEncoding.DecodeString(alt); err != nil || !bytes.Equal(b, mustDecode(t, v)) {
+					t.Fatalf("%s %s: line-break fixture does not decode to the same bytes (%v)", name, member, err)
+				}
+				changed := map[string]interface{}{}
+				for k, val := range m {
+					changed[k] = val
+				}
+				changed[member] = alt
+				if _, err := ParsePublicKey(changed); err == nil {
+					t.Errorf("%s: %s with a line break was accepted", name, member)
+				}
+				if tp, err := Thumbprint(changed); err == nil {
+					t.Errorf("%s: %s with a line break got thumbprint %s", name, member, tp)
+				}
+			}
 			if len(v)%4 == 0 {
-				continue // every bit is used: the value has one spelling
+				continue // every bit is used: no trailing-bit spelling
 			}
 			tested[m["kty"].(string)] = true
 			alt := respell(v)
@@ -366,4 +384,13 @@ func TestParsePublicKey_NonCanonicalBase64(t *testing.T) {
 			}
 		}
 	}
+}
+
+func mustDecode(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

@@ -20,11 +20,25 @@ import (
 	"github.com/gematik/zero-lab/go/brainpool"
 )
 
-// b64Strict decodes base64url with no padding and refuses an encoding whose
-// unused trailing bits are not zero. A key then has one encoding, and so one
-// thumbprint: the thumbprint is computed over the encoded members, and a
-// second spelling of the same key would get a second thumbprint.
-var b64Strict = base64.RawURLEncoding.Strict()
+// canonicalBase64 decodes base64url without padding and accepts only the one
+// spelling that encoding the result gives back: unused trailing bits set, or
+// line breaks (which the decoder skips), make a second spelling of the same
+// bytes. A key then has one encoding, and so one thumbprint: the thumbprint
+// is computed over the encoded members.
+type canonicalBase64 struct{}
+
+var b64Strict canonicalBase64
+
+func (canonicalBase64) DecodeString(s string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	if base64.RawURLEncoding.EncodeToString(raw) != s {
+		return nil, errors.New("not canonical base64url")
+	}
+	return raw, nil
+}
 
 // Thumbprint computes the JWK Thumbprint (RFC 7638) of a public JWK. The
 // members hashed are the required ones of the key type, in lexicographic
