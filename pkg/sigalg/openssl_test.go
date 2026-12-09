@@ -100,8 +100,8 @@ func TestOpenSSLVectors_ECDSA(t *testing.T) {
 }
 
 // With the openssl command available, both directions run live for every
-// ECDSA curve: OpenSSL verifies a signature made here, and a signature made
-// by OpenSSL verifies here, with a key OpenSSL generated.
+// ECDSA curve with a key OpenSSL generated: a signature made by OpenSSL
+// verifies here, and OpenSSL verifies a signature made here.
 func TestOpenSSLInterop_ECDSA(t *testing.T) {
 	openssl, err := exec.LookPath("openssl")
 	if err != nil {
@@ -155,12 +155,10 @@ func TestOpenSSLInterop_ECDSA(t *testing.T) {
 				t.Fatalf("OpenSSL's signature does not verify here: %v", err)
 			}
 
-			// This package signs with the same key, OpenSSL verifies.
+			// The same key signs here, OpenSSL verifies. Brainpool is
+			// verified only; the test helper signs for it.
 			priv := &ecdsa.PrivateKey{PublicKey: *pub, D: new(big.Int).SetBytes(hexField(text, "priv"))} //nolint:staticcheck // SA1019: a key imported from OpenSSL's scalar
-			sig, err := a.Sign(sigalgtest.Hardware(priv), message)
-			if err != nil {
-				t.Fatal(err)
-			}
+			sig := sigalgtest.Sign(t, priv, message)
 			half := len(sig) / 2
 			ours, err := asn1.Marshal(struct{ R, S *big.Int }{new(big.Int).SetBytes(sig[:half]), new(big.Int).SetBytes(sig[half:])})
 			if err != nil {

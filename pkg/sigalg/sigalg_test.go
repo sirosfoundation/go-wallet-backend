@@ -2,7 +2,6 @@ package sigalg_test
 
 import (
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
@@ -32,10 +31,7 @@ func TestEveryAlgorithmSignsAndVerifies(t *testing.T) {
 			if got, ok := sigalg.ForKey(key.Public()); !ok || got != a {
 				t.Fatalf("ForKey = %v, want %s", got, a.Name)
 			}
-			sig, err := a.Sign(key, input)
-			if err != nil {
-				t.Fatalf("Sign: %v", err)
-			}
+			sig := sigalgtest.Sign(t, key, input)
 			if err := a.Verify(key.Public(), input, sig); err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
@@ -117,8 +113,8 @@ func TestSets(t *testing.T) {
 	}
 	for _, name := range []string{"BP384R1", "BP512R1"} {
 		a, ok := sigalg.ByName(name)
-		if !ok || a.Registered || a.SoftwareSigning || def.Has(a) {
-			t.Errorf("%s: ok=%v registered=%v software=%v inDefault=%v", name, ok, a.Registered, a.SoftwareSigning, def.Has(a))
+		if !ok || a.Registered || a.Signs || def.Has(a) {
+			t.Errorf("%s: ok=%v registered=%v signs=%v inDefault=%v", name, ok, a.Registered, a.Signs, def.Has(a))
 		}
 	}
 
@@ -160,11 +156,8 @@ func TestSetVerify(t *testing.T) {
 	} {
 		a, _ := sigalg.ByName(tc.name)
 		key := sigalgtest.GenerateKey(t, tc.name)
-		sig, err := a.Sign(key, input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = tc.set.Verify(a.JWS, key.Public(), input, sig)
+		sig := sigalgtest.Sign(t, key, input)
+		err := tc.set.Verify(a.JWS, key.Public(), input, sig)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s in %v: err = %v, want ok=%v", tc.name, sigalg.Names(tc.set.Algorithms()), err, tc.ok)
 		}
@@ -174,20 +167,26 @@ func TestSetVerify(t *testing.T) {
 	}
 }
 
-// Brainpool signs through a hardware-backed signer only.
-func TestBrainpoolRefusesSoftwareKeys(t *testing.T) {
+// opaque presents a key the way a PKCS#11 or HSM signer does.
+type opaque struct{ crypto.Signer }
+
+// Brainpool is verified only: no signer signs with it, in memory or not, and
+// a signature made elsewhere verifies.
+func TestBrainpoolIsVerifiedOnly(t *testing.T) {
 	for _, name := range []string{"BP384R1", "BP512R1"} {
 		a, _ := sigalg.ByName(name)
-		wrapped := sigalgtest.GenerateKey(t, name)
-		soft := wrapped.(interface{ Unwrap() crypto.Signer }).Unwrap()
-		if _, ok := soft.(*ecdsa.PrivateKey); !ok {
-			t.Fatalf("unexpected key type %T", soft)
-		}
-		if _, err := a.Sign(soft, input); err == nil {
+		key := sigalgtest.GenerateKey(t, name)
+		if _, err := a.Sign(key, input); err == nil {
 			t.Errorf("%s signed with an in-memory key", name)
 		}
-		if _, err := a.Sign(wrapped, input); err != nil {
-			t.Errorf("%s with a hardware signer: %v", name, err)
+		if _, err := a.Sign(opaque{key}, input); err == nil {
+			t.Errorf("%s signed with an opaque signer", name)
+		}
+		if _, err := jwt.GetSigningMethod(a.JWS).Sign("header.payload", key); err == nil {
+			t.Errorf("%s signed through golang-jwt", name)
+		}
+		if err := a.Verify(key.Public(), input, sigalgtest.Sign(t, key, input)); err != nil {
+			t.Errorf("%s: a signature made elsewhere does not verify: %v", name, err)
 		}
 	}
 }
@@ -203,10 +202,7 @@ func TestGolangJWTIntegration(t *testing.T) {
 					t.Fatalf("golang-jwt does not know %q", name)
 				}
 			}
-			sig, err := a.Sign(key, input)
-			if err != nil {
-				t.Fatal(err)
-			}
+			sig := sigalgtest.Sign(t, key, input)
 			for _, name := range a.Accept {
 				if err := jwt.GetSigningMethod(name).Verify(string(input), sig, key.Public()); err != nil {
 					t.Errorf("golang-jwt %q Verify: %v", name, err)
@@ -251,6 +247,10 @@ func TestJWTMethodSign(t *testing.T) {
 			}
 			key := sigalgtest.GenerateKey(t, a.Name)
 			sig, err := m.Sign("header.payload", key)
+			if !a.Signs {
+				// Verified only; TestBrainpoolIsVerifiedOnly covers the refusal.
+				sig, err = sigalgtest.Sign(t, key, []byte("header.payload")), nil
+			}
 			if err != nil {
 				t.Fatalf("%s: Sign: %v", name, err)
 			}
