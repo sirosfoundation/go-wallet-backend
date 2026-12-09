@@ -283,17 +283,11 @@ func truncateForError(v string) string {
 // stores a resulting record under the instance key's thumbprint (the store
 // refuses to replace stronger evidence with weaker). It returns the record the
 // submission produced, nil when it named no home.
-func (s *WIAService) verifyKeyAttestation(ctx context.Context, v InstanceKeyEvidenceVerifier, ka *KeyAttestation, tenantID domain.TenantID, userID, jkt string, pop crypto.PublicKey, challenge string) (*domain.KeyAttestationRecord, error) {
+func (s *WIAService) verifyKeyAttestation(ctx context.Context, v InstanceKeyEvidenceVerifier, ka *KeyAttestation, in *InstanceKeyEvidenceInput) (*domain.KeyAttestationRecord, error) {
 	now := time.Now().UTC()
-	res, err := v.Verify(ctx, &InstanceKeyEvidenceInput{
-		Payload:      ka.Raw,
-		PoPKey:       pop,
-		Thumbprint:   jkt,
-		TenantID:     tenantID,
-		UserID:       userID,
-		WIAChallenge: challenge,
-		Now:          now,
-	})
+	in.Payload, in.Now = ka.Raw, now
+	tenantID, userID, jkt := in.TenantID, in.UserID, in.Thumbprint
+	res, err := v.Verify(ctx, in)
 	if err != nil {
 		var nq *KeyAttestationNotQualifyingError
 		if errors.As(err, &nq) {

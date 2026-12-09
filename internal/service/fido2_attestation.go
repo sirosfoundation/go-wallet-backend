@@ -257,3 +257,18 @@ func authDataFlagsAreSigned(format string) bool {
 	}
 	return false
 }
+
+// Kind implements InstanceKeyEvidenceRechecker.
+func (s *FIDO2AttestationService) Kind() domain.KeyEvidenceKind { return domain.KeyEvidenceFIDO2 }
+
+// Recheck implements InstanceKeyEvidenceRechecker. A FIDO2 record is a fact
+// about key creation and does not expire or get revoked; what can change is
+// the configuration: a record for a key whose algorithm has left
+// fido2_attestation.key_algorithms no longer qualifies, as instance-key
+// evidence as much as FIDO2 evidence.
+func (s *FIDO2AttestationService) Recheck(_ context.Context, rec *domain.KeyAttestationRecord, _ time.Time) (RecheckResult, error) {
+	if fido2VerifiedFromRecord(rec, fido2KeyAlgorithms(s.cfg)) == nil {
+		return RecheckResult{Verdict: RecheckNotQualifying, Reason: NoHomeKeyAlgorithmNotAccepted}, nil
+	}
+	return RecheckResult{Verdict: RecheckGood}, nil
+}

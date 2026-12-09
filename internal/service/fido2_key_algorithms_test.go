@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"go.uber.org/zap"
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
+	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
@@ -102,5 +104,38 @@ func TestGenerateKeyAttestation_Fido2KeyAlgorithmsApplyToStoredEvidence(t *testi
 	}
 	if got := keyStorage([]string{"ES256"}); high(got) {
 		t.Errorf("list narrowed to ES256: key_storage = %v, the stored P-384 evidence still counts", got)
+	}
+}
+
+// A stored FIDO2 record outside the current list is no instance-key evidence
+// either: the shared checker drops it before any evidence slot is built from
+// it, and NewServices registers that check.
+func TestFido2StoredEvidence_RecheckedAsInstanceKeyEvidence(t *testing.T) {
+	cfg := &config.Config{}
+	svc := NewFIDO2AttestationService(cfg, nil, nil, nil, zap.NewNop())
+	checker := newInstanceKeyChecker(zap.NewNop())
+	checker.register(svc)
+	rec := &domain.KeyAttestationRecord{Kind: domain.KeyEvidenceFIDO2, Home: domain.KeyHomeFIDO2Hardware, KeyThumbprint: "jkt", KeyAlgorithm: "ES384"}
+
+	got, err := checker.usable(context.Background(), nil, rec)
+	if err != nil || got != rec {
+		t.Fatalf("default list: got %v, %v", got, err)
+	}
+	cfg.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms = []string{"ES256"}
+	got, err = checker.usable(context.Background(), nil, rec)
+	if err != nil || got != nil {
+		t.Fatalf("list narrowed to ES256: got %v, %v", got, err)
+	}
+	res, err := svc.Recheck(context.Background(), rec, time.Now())
+	if err != nil || res.Verdict != RecheckNotQualifying || res.Reason != NoHomeKeyAlgorithmNotAccepted {
+		t.Fatalf("Recheck = %+v, %v", res, err)
+	}
+
+	services := NewServices(memory.NewStore(), &config.Config{
+		Server: config.ServerConfig{Host: "localhost", Port: 8080, RPID: "localhost", RPOrigin: "http://localhost:8080", RPName: "Test Wallet"},
+		JWT:    config.JWTConfig{Secret: "test-secret", Issuer: "test-wallet"},
+	}, zap.NewNop())
+	if services.WalletProvider.keyChecker == nil || services.WalletProvider.keyChecker.rechecks[domain.KeyEvidenceFIDO2] == nil {
+		t.Fatal("NewServices does not re-check stored FIDO2 evidence")
 	}
 }

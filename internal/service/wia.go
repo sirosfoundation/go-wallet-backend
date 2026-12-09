@@ -466,7 +466,9 @@ func (s *WIAService) GenerateWIA(ctx context.Context, tenantID domain.TenantID, 
 	// WIA; evidence that names no home changes nothing.
 	var submitted *domain.KeyAttestationRecord
 	if keyVerifier != nil {
-		submitted, err = s.verifyKeyAttestation(ctx, keyVerifier, req.KeyAttestation, tenantID, userIDString(userID), jkt, popKey, req.Challenge)
+		submitted, err = s.verifyKeyAttestation(ctx, keyVerifier, req.KeyAttestation, &InstanceKeyEvidenceInput{
+			PoPKey: popKey, Thumbprint: jkt, TenantID: tenantID, UserID: userIDString(userID), WIAChallenge: req.Challenge,
+		})
 		if err != nil {
 			s.emitAuditFailure("key_attestation_rejected", err)
 			return "", err
