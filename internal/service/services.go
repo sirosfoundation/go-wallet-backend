@@ -101,6 +101,8 @@ func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *S
 	androidVerifier := newAndroidKeyVerifierForServer(cfg, logger)
 	keyChecker := newInstanceKeyChecker(logger)
 	keyChecker.register(androidVerifier)
+	// A stored FIDO2 record is re-checked against the current key_algorithms.
+	keyChecker.register(fido2Svc)
 	wpSvc.SetInstanceKeyChecker(keyChecker)
 	var assessor *assurance.Assessor
 	if cfg.WalletProvider.Attestation.Assurance.Enabled {

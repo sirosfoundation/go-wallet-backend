@@ -508,8 +508,8 @@ func (s *WalletProviderService) keyAttestationTrustsBatch(ctx context.Context, w
 // and the instance key are orthogonal, and an instance-key record must never
 // unlock client-selected key_storage, user_authentication or certification
 // claims.
-func isFIDO2KeyEvidence(rec *domain.KeyAttestationRecord) bool {
-	return fido2VerifiedFromRecord(rec) != nil
+func isFIDO2KeyEvidence(rec *domain.KeyAttestationRecord, allowed sigalg.Set) bool {
+	return fido2VerifiedFromRecord(rec, allowed) != nil
 }
 
 // keyAttestationTrustsBatchWith is keyAttestationTrustsBatch with an optional
@@ -537,7 +537,7 @@ func (s *WalletProviderService) keyAttestationTrustsBatchWith(ctx context.Contex
 			return false
 		}
 		if overlay != nil && overlay.KeyThumbprint == thumbprint {
-			if !isFIDO2KeyEvidence(overlay) {
+			if !isFIDO2KeyEvidence(overlay, fido2KeyAlgorithms(s.cfg)) {
 				return false
 			}
 			continue
@@ -546,7 +546,7 @@ func (s *WalletProviderService) keyAttestationTrustsBatchWith(ctx context.Contex
 			return false
 		}
 		rec, err := s.keyAttestations.GetByKeyThumbprint(ctx, thumbprint)
-		if err != nil || !isFIDO2KeyEvidence(rec) {
+		if err != nil || !isFIDO2KeyEvidence(rec, fido2KeyAlgorithms(s.cfg)) {
 			return false
 		}
 	}

@@ -74,6 +74,9 @@ const (
 	NoHomeBootloaderUnlocked    = "bootloader_unlocked"     // bootloader not locked
 	NoHomePatchLevelTooOld      = "patch_level_too_old"     // older than min_patch_level
 	NoHomePatchLevelMissing     = "patch_level_missing"     // min_patch_level set, none attested
+	// NoHomeKeyAlgorithmNotAccepted: a stored record is for a key whose
+	// algorithm is no longer in the evidence kind's key_algorithms list.
+	NoHomeKeyAlgorithmNotAccepted = "key_algorithm_not_accepted"
 
 	// NoHomeAppAttestKeyNotEligible: the App Attest key is not a verified
 	// production key (development environment, unverified chain), or is not
@@ -86,7 +89,7 @@ var NoHomeReasons = []string{
 	NoHomeNotConfigured, NoHomeUntrustedRoot, NoHomeSoftwareSecurityLevel,
 	NoHomeKeyNotGenerated, NoHomeNoSignPurpose, NoHomeAppNotAllowed,
 	NoHomeBootNotVerified, NoHomeBootloaderUnlocked,
-	NoHomePatchLevelTooOld, NoHomePatchLevelMissing,
+	NoHomePatchLevelTooOld, NoHomePatchLevelMissing, NoHomeKeyAlgorithmNotAccepted,
 	NoHomeAppAttestKeyNotEligible,
 }
 
@@ -280,17 +283,11 @@ func truncateForError(v string) string {
 // stores a resulting record under the instance key's thumbprint (the store
 // refuses to replace stronger evidence with weaker). It returns the record the
 // submission produced, nil when it named no home.
-func (s *WIAService) verifyKeyAttestation(ctx context.Context, v InstanceKeyEvidenceVerifier, ka *KeyAttestation, tenantID domain.TenantID, userID, jkt string, pop crypto.PublicKey, challenge string) (*domain.KeyAttestationRecord, error) {
+func (s *WIAService) verifyKeyAttestation(ctx context.Context, v InstanceKeyEvidenceVerifier, ka *KeyAttestation, in *InstanceKeyEvidenceInput) (*domain.KeyAttestationRecord, error) {
 	now := time.Now().UTC()
-	res, err := v.Verify(ctx, &InstanceKeyEvidenceInput{
-		Payload:      ka.Raw,
-		PoPKey:       pop,
-		Thumbprint:   jkt,
-		TenantID:     tenantID,
-		UserID:       userID,
-		WIAChallenge: challenge,
-		Now:          now,
-	})
+	in.Payload, in.Now = ka.Raw, now
+	tenantID, userID, jkt := in.TenantID, in.UserID, in.Thumbprint
+	res, err := v.Verify(ctx, in)
 	if err != nil {
 		var nq *KeyAttestationNotQualifyingError
 		if errors.As(err, &nq) {

@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/issuermetadata"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/passkeyalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
@@ -1142,7 +1143,14 @@ type ServerConfig struct {
 	RPOrigin  string   `yaml:"rp_origin" envconfig:"RP_ORIGIN"`
 	RPOrigins []string `yaml:"rp_origins" envconfig:"RP_ORIGINS"`
 	RPName    string   `yaml:"rp_name" envconfig:"RP_NAME"`
-	BaseURL   string   `yaml:"base_url" envconfig:"BASE_URL"`
+	// PasskeyAlgorithms lists the signature algorithms a passkey may use,
+	// most preferred first. Names: ES256, Ed25519, ES384, ES512, ML-DSA-44,
+	// ML-DSA-65, ML-DSA-87, RS256, and Ed448, BP384R1 and BP512R1. An
+	// algorithm the WebAuthn library cannot verify yet is not offered to
+	// clients even when listed. Empty means every listed algorithm the
+	// library verifies, Brainpool left out. This list covers passkeys only.
+	PasskeyAlgorithms []string `yaml:"passkey_algorithms" envconfig:"PASSKEY_ALGORITHMS"`
+	BaseURL           string   `yaml:"base_url" envconfig:"BASE_URL"`
 
 	// CORS configuration
 	CORS CORSConfig `yaml:"cors" envconfig:"CORS"`
@@ -1623,6 +1631,12 @@ type FIDO2AttestationConfig struct {
 	// endpoint accepts and verifies attestation objects. Off by default —
 	// like NativeAttestation, this is an explicit opt-in trust decision.
 	Enabled bool `yaml:"enabled" envconfig:"ENABLED"`
+
+	// KeyAlgorithms lists the signature algorithms an attested FIDO2
+	// credential key may be for. Names as for
+	// wallet_provider.wia.pop_algorithms. Empty means every algorithm with an
+	// IANA-registered JWS name. This list covers FIDO2-attested keys only.
+	KeyAlgorithms []string `yaml:"key_algorithms" envconfig:"KEY_ALGORITHMS"`
 }
 
 // AndroidKeyAttestationConfig controls verification of Android Key
@@ -1637,6 +1651,12 @@ type FIDO2AttestationConfig struct {
 // and pin them here. Operators review and rotate the list; the backend never
 // fetches trust anchors itself.
 type AndroidKeyAttestationConfig struct {
+	// KeyAlgorithms lists the signature algorithms an attested Android key
+	// may be for: ES256, ES384 and ES512, the curves KeyMint attests. Empty
+	// means ES256 and ES384. This list covers Android-attested keys only, so
+	// hardware keys can stay on ES256 while other uses of keys move on.
+	KeyAlgorithms []string `yaml:"key_algorithms" envconfig:"KEY_ALGORITHMS"`
+
 	// TrustAnchorsPath is a file of PEM CERTIFICATE blocks: the pinned roots
 	// an attestation chain must end in. Unset and empty TrustAnchorsPEM mean
 	// no anchors, so nothing verifies.
@@ -3358,9 +3378,11 @@ func cloneDefaultTransport() *http.Transport {
 // they are configured independently of one another.
 func (c *Config) signatureAlgorithmLists() map[string][]string {
 	return map[string][]string{
-		"wallet_provider.wia.pop_algorithms": c.WalletProvider.WIA.PopAlgorithms,
-		"wallet_provider.signing_algorithms": c.WalletProvider.SigningAlgorithms,
-		"trust.jwt_algorithms":               c.Trust.JWTAlgorithms,
+		"wallet_provider.wia.pop_algorithms":                                 c.WalletProvider.WIA.PopAlgorithms,
+		"trust.jwt_algorithms":                                               c.Trust.JWTAlgorithms,
+		"wallet_provider.attestation.fido2_attestation.key_algorithms":       c.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms,
+		"wallet_provider.attestation.android_key_attestation.key_algorithms": c.WalletProvider.Attestation.AndroidKeyAttestation.KeyAlgorithms,
+		"wallet_provider.signing_algorithms":                                 c.WalletProvider.SigningAlgorithms,
 	}
 }
 
@@ -3371,6 +3393,11 @@ func (c *Config) validateSignatureAlgorithms() error {
 		if _, err := sigalg.NewSet(names...); err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
+	}
+	// Passkeys have their own table: it adds RS256, and a list must leave
+	// something the WebAuthn library verifies.
+	if _, err := passkeyalg.Resolve(c.Server.PasskeyAlgorithms); err != nil {
+		return fmt.Errorf("server.passkey_algorithms: %w", err)
 	}
 	// The provider's key signs; an algorithm that is verified only has no
 	// place in its list.

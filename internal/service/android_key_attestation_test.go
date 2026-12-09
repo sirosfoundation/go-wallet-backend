@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -326,9 +327,116 @@ func TestAndroidKey_AlgorithmAndCurveMismatchIsInvalid(t *testing.T) {
 	kd := h.goodKD()
 	kd.Algorithm = intp(1) // RSA
 	h.invalid(h.chain(kd, leafOpts{}), "algorithm")
+	// The attested curve must be the curve of the attested key.
 	kd = h.goodKD()
-	kd.Curve = intp(3) // P-384
+	kd.Curve = intp(androidCurveP384)
 	h.invalid(h.chain(kd, leafOpts{}), "curve")
+	kd = h.goodKD()
+	kd.Curve = intp(3) // P-521
+	h.invalid(h.chain(kd, leafOpts{}), "curve")
+}
+
+// A P-384 instance key attested as P-384 qualifies; attested as P-256 it does not.
+func TestAndroidKey_P384Key(t *testing.T) {
+	h := newAKHarness(t, nil)
+	h.pop = genKeyOn(t, elliptic.P384())
+	kd := h.goodKD()
+	kd.Curve = intp(androidCurveP384)
+	h.ok(h.chain(kd, leafOpts{}))
+
+	kd = h.goodKD() // claims P-256
+	h.invalid(h.chain(kd, leafOpts{}), "curve")
+}
+
+// android_key_attestation.key_algorithms is this verifier's own list: unset it
+// admits ES256 and ES384, and it admits exactly what it names otherwise.
+func TestAndroidKey_KeyAlgorithms(t *testing.T) {
+	curves := map[string]struct {
+		curve   elliptic.Curve
+		ecCurve int
+	}{"ES256": {elliptic.P256(), androidCurveP256}, "ES384": {elliptic.P384(), androidCurveP384}, "ES512": {elliptic.P521(), androidCurveP521}}
+	for _, tc := range []struct {
+		list []string
+		want map[string]bool
+	}{
+		{nil, map[string]bool{"ES256": true, "ES384": true, "ES512": false}},
+		{[]string{"ES256"}, map[string]bool{"ES256": true, "ES384": false, "ES512": false}},
+		{[]string{"ES512", "ES384"}, map[string]bool{"ES256": false, "ES384": true, "ES512": true}},
+	} {
+		for alg, want := range tc.want {
+			h := newAKHarness(t, func(c *config.AndroidKeyAttestationConfig) { c.KeyAlgorithms = tc.list })
+			h.pop = genKeyOn(t, curves[alg].curve)
+			kd := h.goodKD()
+			kd.Curve = intp(curves[alg].ecCurve)
+			if want {
+				h.ok(h.chain(kd, leafOpts{}))
+			} else {
+				h.invalid(h.chain(kd, leafOpts{}), "keys are not accepted")
+			}
+		}
+	}
+	// An algorithm KeyMint cannot attest, an unknown name and a repeated one
+	// are refused when the verifier is built.
+	for _, bad := range [][]string{{"ES256", "ML-DSA-44"}, {"Ed25519"}, {"ES999"}, {"ES256", "ES256"}} {
+		fx := newChainFixture(t)
+		_, err := NewAndroidKeyAttestationVerifier(config.AndroidKeyAttestationConfig{
+			TrustAnchorsPEM: fx.rootPEM(), AllowedAppDigests: []string{testAppDigestHex()}, KeyAlgorithms: bad,
+		}, zap.NewNop(), &fakeStatusFetcher{})
+		if err == nil || !strings.Contains(err.Error(), "key_algorithms") {
+			t.Errorf("list %v: err = %v", bad, err)
+		}
+	}
+}
+
+// A stored record is re-checked against the current key_algorithms: narrowing
+// the list withdraws evidence stored under the wider one. A record from
+// before the algorithm was recorded counts as ES256.
+func TestAndroidKey_RecheckAppliesKeyAlgorithms(t *testing.T) {
+	h := newAKHarness(t, nil)
+	h.pop = genKeyOn(t, elliptic.P384())
+	kd := h.goodKD()
+	kd.Curve = intp(androidCurveP384)
+	rec := h.ok(h.chain(kd, leafOpts{}))
+	if rec.KeyAlgorithm != "ES384" {
+		t.Fatalf("recorded key algorithm = %q", rec.KeyAlgorithm)
+	}
+	verifier := func(list ...string) *AndroidKeyAttestationVerifier {
+		v, err := NewAndroidKeyAttestationVerifier(config.AndroidKeyAttestationConfig{
+			TrustAnchorsPEM: h.fx.rootPEM(), AllowedAppDigests: []string{testAppDigestHex()}, KeyAlgorithms: list,
+		}, zap.NewNop(), &fakeStatusFetcher{body: emptyStatusList, maxAge: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	legacy := *rec
+	legacy.KeyAlgorithm = ""
+	unknown := *rec
+	unknown.KeyAlgorithm = "nope"
+	for _, tc := range []struct {
+		name string
+		rec  *domain.KeyAttestationRecord
+		list []string
+		good bool
+	}{
+		{"P-384 record, default list", rec, nil, true},
+		{"P-384 record, ES384 listed", rec, []string{"ES384"}, true},
+		{"P-384 record, list narrowed to ES256", rec, []string{"ES256"}, false},
+		{"legacy record, ES256 listed", &legacy, []string{"ES256"}, true},
+		{"legacy record, list without ES256", &legacy, []string{"ES384"}, false},
+		{"unknown algorithm", &unknown, nil, false},
+	} {
+		res, err := verifier(tc.list...).Recheck(context.Background(), tc.rec, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if tc.good && res.Verdict != RecheckGood {
+			t.Errorf("%s: verdict %v (%s)", tc.name, res.Verdict, res.Reason)
+		}
+		if !tc.good && (res.Verdict != RecheckNotQualifying || res.Reason != NoHomeKeyAlgorithmNotAccepted) {
+			t.Errorf("%s: verdict %v (%s)", tc.name, res.Verdict, res.Reason)
+		}
+	}
 }
 
 func TestAndroidKey_AppAllowlist(t *testing.T) {

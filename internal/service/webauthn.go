@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
-	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/golang-jwt/jwt/v5"
 	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
@@ -27,6 +26,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/audit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/passkeyalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/taggedbinary"
 )
 
@@ -125,6 +125,9 @@ func NewWebAuthnService(store storage.Store, cfg *config.Config, logger *zap.Log
 
 // NewWebAuthnServiceWithValidator creates a new WebAuthnService with an AAGUID validator
 func NewWebAuthnServiceWithValidator(store storage.Store, cfg *config.Config, logger *zap.Logger, validator *AAGUIDValidator) (*WebAuthnService, error) {
+	if _, err := passkeyalg.Resolve(cfg.Server.PasskeyAlgorithms); err != nil {
+		return nil, fmt.Errorf("server.passkey_algorithms: %w", err)
+	}
 	wconfig := &webauthn.Config{
 		RPDisplayName: cfg.Server.RPName,
 		RPID:          cfg.Server.RPID,
@@ -436,12 +439,8 @@ func (s *WebAuthnService) BeginRegistration(ctx context.Context, req *BeginRegis
 				Name:        waUser.WebAuthnName(),
 				DisplayName: waUser.WebAuthnDisplayName(),
 			},
-			Challenge: challengeBytes,
-			PubKeyCredParams: []PublicKeyCredentialParameters{
-				{Type: "public-key", Alg: -7},   // ES256
-				{Type: "public-key", Alg: -8},   // EdDSA
-				{Type: "public-key", Alg: -257}, // RS256
-			},
+			Challenge:          challengeBytes,
+			PubKeyCredParams:   s.pubKeyCredParams(),
 			ExcludeCredentials: []PublicKeyCredentialDescriptor{},
 			AuthenticatorSelection: AuthenticatorSelectionCriteria{
 				RequireResidentKey: true,
@@ -626,11 +625,7 @@ func (s *WebAuthnService) FinishRegistration(ctx context.Context, req *FinishReg
 		UserID:           userHandle,
 		UserVerification: protocol.VerificationRequired,
 		// CredParams must match what was sent to the client in BeginRegistration
-		CredParams: []protocol.CredentialParameter{
-			{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgES256},
-			{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgEdDSA},
-			{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgRS256},
-		},
+		CredParams: s.sessionCredParams(),
 		// Extensions must record what was sent to the client in BeginRegistration
 		Extensions: protocol.SessionExtensions{
 			Requested: []string{protocol.ExtensionCredProps, protocol.ExtensionPRF},
@@ -1639,12 +1634,8 @@ func (s *WebAuthnService) BeginAddCredential(ctx context.Context, userID domain.
 				Name:        waUser.WebAuthnName(),
 				DisplayName: waUser.WebAuthnDisplayName(),
 			},
-			Challenge: challengeBytes,
-			PubKeyCredParams: []PublicKeyCredentialParameters{
-				{Type: "public-key", Alg: -7},   // ES256
-				{Type: "public-key", Alg: -8},   // EdDSA
-				{Type: "public-key", Alg: -257}, // RS256
-			},
+			Challenge:          challengeBytes,
+			PubKeyCredParams:   s.pubKeyCredParams(),
 			ExcludeCredentials: excludeCredentials,
 			AuthenticatorSelection: AuthenticatorSelectionCriteria{
 				RequireResidentKey: true,
@@ -1730,11 +1721,7 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 		UserID:           userID.AsUserHandle(),
 		UserVerification: protocol.VerificationRequired,
 		// CredParams must match what was sent to the client in BeginAddCredential
-		CredParams: []protocol.CredentialParameter{
-			{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgES256},
-			{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgEdDSA},
-			{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgRS256},
-		},
+		CredParams: s.sessionCredParams(),
 		// Extensions must record what was sent to the client in BeginAddCredential
 		Extensions: protocol.SessionExtensions{
 			Requested: []string{protocol.ExtensionCredProps, protocol.ExtensionPRF},

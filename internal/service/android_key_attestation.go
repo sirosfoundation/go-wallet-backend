@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/assurance"
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 // Bounds on a submitted chain. Real chains are 3-5 certificates of 0.5-2 KiB.
@@ -87,6 +89,8 @@ type AndroidKeyAttestationVerifier struct {
 	packages  map[string]struct{}
 	status    *androidStatusList
 	policy    androidEnforcement
+	// keyAlgs is this verifier's own list of accepted key algorithms.
+	keyAlgs sigalg.Set
 }
 
 // androidEnforcement is the configured handling of evidence that does not
@@ -116,6 +120,11 @@ func NewAndroidKeyAttestationVerifier(cfg config.AndroidKeyAttestationConfig, lo
 			minPatchLevel: cfg.MinPatchLevel,
 		},
 	}
+	keyAlgs, err := androidKeyAlgorithms(cfg.KeyAlgorithms)
+	if err != nil {
+		return nil, fmt.Errorf("android_key_attestation.key_algorithms: %w", err)
+	}
+	v.keyAlgs = keyAlgs
 	var pemData []byte
 	if cfg.TrustAnchorsPath != "" {
 		b, err := os.ReadFile(cfg.TrustAnchorsPath)
@@ -346,8 +355,15 @@ func (v *AndroidKeyAttestationVerifier) Verify(ctx context.Context, in *Instance
 
 	// Binding to the PoP key: the attested key IS the WIA key.
 	leafKey, ok := certs[0].PublicKey.(*ecdsa.PublicKey)
-	if !ok || leafKey.Curve != elliptic.P256() || in.PoPKey == nil || !leafKey.Equal(in.PoPKey) {
+	if !ok || in.PoPKey == nil || !leafKey.Equal(in.PoPKey) {
 		return nil, androidInvalid("attested key is not the WIA-PoP key")
+	}
+	alg, wantCurve, ok := androidCurveOf(leafKey.Curve)
+	if !ok {
+		return nil, androidInvalid("attested key is on an unsupported curve")
+	}
+	if !v.keyAlgs.Has(alg) {
+		return nil, androidInvalid("%s keys are not accepted (android_key_attestation.key_algorithms)", alg.Name)
 	}
 	want := InstanceKeyAttestationChallenge(in.WIAChallenge)
 	if subtle.ConstantTimeCompare(kd.Challenge, want) != 1 {
@@ -356,8 +372,8 @@ func (v *AndroidKeyAttestationVerifier) Verify(ctx context.Context, in *Instance
 	if kd.TEE.Algorithm != nil && *kd.TEE.Algorithm != androidAlgorithmEC {
 		return nil, androidInvalid("attested algorithm is not EC")
 	}
-	if kd.TEE.EcCurve != nil && *kd.TEE.EcCurve != androidCurveP256 {
-		return nil, androidInvalid("attested curve is not P-256")
+	if kd.TEE.EcCurve != nil && *kd.TEE.EcCurve != wantCurve {
+		return nil, androidInvalid("attested curve is not the curve of the attested key")
 	}
 
 	// Where the key lives: both levels must be hardware, and the weaker wins.
@@ -421,6 +437,7 @@ func (v *AndroidKeyAttestationVerifier) Verify(ctx context.Context, in *Instance
 		Kind:                   domain.KeyEvidenceAndroidKey,
 		CertSerials:            certSerials,
 		TrustAnchorFingerprint: hex.EncodeToString(anchorFP[:]),
+		KeyAlgorithm:           alg.Name,
 		Home:                   home,
 		SecurityLevel:          level,
 		AppDigest:              appDigest,
@@ -640,6 +657,16 @@ func (v *AndroidKeyAttestationVerifier) storedRecordPolicy(rec *domain.KeyAttest
 	if _, ok := v.anchorFPs[rec.TrustAnchorFingerprint]; !ok {
 		return NoHomeUntrustedRoot
 	}
+	// The key's algorithm must still be accepted: narrowing key_algorithms
+	// withdraws what was stored under the wider list. A record from before
+	// the algorithm was recorded is for a P-256 key.
+	keyAlg := rec.KeyAlgorithm
+	if keyAlg == "" {
+		keyAlg = androidLegacyKeyAlgorithm
+	}
+	if alg, ok := sigalg.ByName(keyAlg); !ok || !v.keyAlgs.Has(alg) {
+		return NoHomeKeyAlgorithmNotAccepted
+	}
 	if rec.AppDigest == "" {
 		return NoHomeAppNotAllowed
 	}
@@ -677,4 +704,59 @@ func (v *AndroidKeyAttestationVerifier) storedRecordPolicy(rec *domain.KeyAttest
 		}
 	}
 	return ""
+}
+
+// androidCurves are the curves KeyMint attests an EC key on: the EcCurve
+// value and the signature algorithm of a key on it. A further curve is one
+// more entry.
+var androidCurves = []struct {
+	curve   elliptic.Curve
+	ecCurve int
+	alg     string
+	// byDefault says whether the algorithm is accepted when the list is unset.
+	byDefault bool
+}{
+	{elliptic.P256(), androidCurveP256, "ES256", true},
+	{elliptic.P384(), androidCurveP384, "ES384", true},
+	{elliptic.P521(), androidCurveP521, "ES512", false},
+}
+
+// androidLegacyKeyAlgorithm is the algorithm of every key attested before
+// records carried one.
+const androidLegacyKeyAlgorithm = "ES256"
+
+// androidKeyAlgorithms resolves android_key_attestation.key_algorithms: the
+// listed algorithms, or ES256 and ES384 when none is listed. A listed
+// algorithm KeyMint cannot attest is refused.
+func androidKeyAlgorithms(names []string) (sigalg.Set, error) {
+	var attestable, defaults []string
+	for _, c := range androidCurves {
+		attestable = append(attestable, c.alg)
+		if c.byDefault {
+			defaults = append(defaults, c.alg)
+		}
+	}
+	if len(names) == 0 {
+		return sigalg.NewSet(defaults...)
+	}
+	for _, n := range names {
+		if !slices.Contains(attestable, n) {
+			if _, known := sigalg.ByName(n); known {
+				return sigalg.Set{}, fmt.Errorf("%s keys cannot be attested by Android Key Attestation (attestable: %s)", n, strings.Join(attestable, ", "))
+			}
+		}
+	}
+	return sigalg.NewSet(names...)
+}
+
+// androidCurveOf returns the signature algorithm and the KeyMint EcCurve value
+// of an attested key's curve.
+func androidCurveOf(curve elliptic.Curve) (*sigalg.Algorithm, int, bool) {
+	for _, c := range androidCurves {
+		if c.curve == curve {
+			alg, ok := sigalg.ByName(c.alg)
+			return alg, c.ecCurve, ok
+		}
+	}
+	return nil, 0, false
 }

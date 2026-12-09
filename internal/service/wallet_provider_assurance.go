@@ -192,7 +192,7 @@ func (s *WalletProviderService) fido2EvidenceFor(ctx context.Context, thumbprint
 		}
 		// Only FIDO2 records are fido2 evidence; a record of another kind
 		// (instance-key evidence from later stages) is not.
-		if fido2VerifiedFromRecord(rec) == nil {
+		if fido2VerifiedFromRecord(rec, fido2KeyAlgorithms(s.cfg)) == nil {
 			return nil
 		}
 		if i == 0 {

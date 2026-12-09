@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
-	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
 )
 
@@ -198,20 +198,19 @@ func (s *FIDO2AttestationService) VerifyEvidence(ctx context.Context, req *FIDO2
 	// wallet_instance_id, so a batch of credential-issuance keys generated
 	// later via a different WSCD plugin can never inherit this key's
 	// evidence (see domain.KeyAttestationRecord's doc comment).
-	pubKeyAny, err := webauthncose.ParsePublicKey(attObj.AuthData.AttData.CredentialPublicKey)
+	credKey, err := parseCOSECredentialKey(attObj.AuthData.AttData.CredentialPublicKey)
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse credential public key: %v", ErrFIDO2AttestationInvalid, err)
+		return nil, fmt.Errorf("%w: credential public key: %v", ErrFIDO2AttestationInvalid, err)
 	}
-	ec2Key, ok := pubKeyAny.(webauthncose.EC2PublicKeyData)
-	if !ok || ec2Key.Curve != int64(webauthncose.P256) {
-		return nil, fmt.Errorf("%w: unsupported credential key type (only EC P-256 supported)", ErrFIDO2AttestationInvalid)
+	// This use's own list: wallet_provider.attestation.fido2_attestation.key_algorithms.
+	allowed, err := sigalg.SetOrDefault(s.cfg.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms)
+	if err != nil {
+		return nil, fmt.Errorf("%w: fido2_attestation.key_algorithms: %v", ErrFIDO2AttestationInvalid, err)
 	}
-	keyThumbprint, err := jwk.Thumbprint(map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   base64.RawURLEncoding.EncodeToString(ec2Key.XCoord),
-		"y":   base64.RawURLEncoding.EncodeToString(ec2Key.YCoord),
-	})
+	if !allowed.Has(credKey.Alg) {
+		return nil, fmt.Errorf("%w: %s credential keys are not accepted", ErrFIDO2AttestationInvalid, credKey.Alg.Name)
+	}
+	keyThumbprint, err := jwk.Thumbprint(credKey.JWK)
 	if err != nil {
 		return nil, fmt.Errorf("%w: compute key thumbprint: %v", ErrFIDO2AttestationInvalid, err)
 	}
@@ -230,6 +229,7 @@ func (s *FIDO2AttestationService) VerifyEvidence(ctx context.Context, req *FIDO2
 		WalletInstanceID: req.WalletInstanceID,
 		TenantID:         tenantID,
 		Kind:             domain.KeyEvidenceFIDO2,
+		KeyAlgorithm:     credKey.Alg.Name,
 		Home:             domain.KeyHomeFIDO2Hardware,
 		AAGUID:           aaguid.String(),
 		UV:               attObj.AuthData.Flags.UserVerified() && authDataFlagsAreSigned(attObj.Format),
@@ -256,4 +256,19 @@ func authDataFlagsAreSigned(format string) bool {
 		return true
 	}
 	return false
+}
+
+// Kind implements InstanceKeyEvidenceRechecker.
+func (s *FIDO2AttestationService) Kind() domain.KeyEvidenceKind { return domain.KeyEvidenceFIDO2 }
+
+// Recheck implements InstanceKeyEvidenceRechecker. A FIDO2 record is a fact
+// about key creation and does not expire or get revoked; what can change is
+// the configuration: a record for a key whose algorithm has left
+// fido2_attestation.key_algorithms no longer qualifies, as instance-key
+// evidence as much as FIDO2 evidence.
+func (s *FIDO2AttestationService) Recheck(_ context.Context, rec *domain.KeyAttestationRecord, _ time.Time) (RecheckResult, error) {
+	if fido2VerifiedFromRecord(rec, fido2KeyAlgorithms(s.cfg)) == nil {
+		return RecheckResult{Verdict: RecheckNotQualifying, Reason: NoHomeKeyAlgorithmNotAccepted}, nil
+	}
+	return RecheckResult{Verdict: RecheckGood}, nil
 }

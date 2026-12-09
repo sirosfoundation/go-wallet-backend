@@ -141,6 +141,9 @@ func TestAndroidKeyEnforcement_RejectModeRefusesEveryNoHomeCase(t *testing.T) {
 		if r == NoHomeAppAttestKeyNotEligible {
 			continue // App Attest reason, covered in app_attest_assertion_test.go
 		}
+		if r == NoHomeKeyAlgorithmNotAccepted {
+			continue // stored records only, covered in TestAndroidKey_RecheckAppliesKeyAlgorithms
+		}
 		if !seen[r] {
 			t.Errorf("reason %q has no test case", r)
 		}

@@ -3706,6 +3706,13 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 		"wallet_provider.wia.pop_algorithms": func(c *Config, v []string) { c.WalletProvider.WIA.PopAlgorithms = v },
 		"wallet_provider.signing_algorithms": func(c *Config, v []string) { c.WalletProvider.SigningAlgorithms = v },
 		"trust.jwt_algorithms":               func(c *Config, v []string) { c.Trust.JWTAlgorithms = v },
+		"wallet_provider.attestation.fido2_attestation.key_algorithms": func(c *Config, v []string) {
+			c.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms = v
+		},
+		"wallet_provider.attestation.android_key_attestation.key_algorithms": func(c *Config, v []string) {
+			c.WalletProvider.Attestation.AndroidKeyAttestation.KeyAlgorithms = v
+		},
+		"server.passkey_algorithms": func(c *Config, v []string) { c.Server.PasskeyAlgorithms = v },
 	} {
 		for _, bad := range [][]string{{"ES256", "ES999"}, {"ES256", "ES256"}, {"EdDSA"}} {
 			c := &Config{}
@@ -3715,6 +3722,25 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 				t.Errorf("%s = %v: err = %v", key, bad, err)
 			}
 		}
+	}
+	// Passkeys may also use RS256, once.
+	c = &Config{}
+	c.Server.PasskeyAlgorithms = []string{"ES256", "RS256", "ML-DSA-44"}
+	if err := c.validateSignatureAlgorithms(); err != nil {
+		t.Errorf("passkey list with RS256: %v", err)
+	}
+	// A list that leaves nothing the WebAuthn library verifies is refused
+	// here, before a server starts without passkeys.
+	for _, bad := range [][]string{{"RS256", "RS256"}, {"Ed448"}, {"BP384R1", "BP512R1"}} {
+		c.Server.PasskeyAlgorithms = bad
+		if err := c.validateSignatureAlgorithms(); err == nil || !strings.Contains(err.Error(), "server.passkey_algorithms") {
+			t.Errorf("passkey list %v: err = %v", bad, err)
+		}
+	}
+	c = &Config{}
+	c.Trust.JWTAlgorithms = []string{"RS256"}
+	if err := c.validateSignatureAlgorithms(); err == nil {
+		t.Error("RS256 was accepted outside server.passkey_algorithms")
 	}
 	// Brainpool is verified only: accepted in the verification lists (above),
 	// refused in the provider's signing list.
@@ -3727,7 +3753,7 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 		}
 	}
 	// Every list is covered by validation.
-	if got := len((&Config{}).signatureAlgorithmLists()); got != 3 {
+	if got := len((&Config{}).signatureAlgorithmLists()); got != 5 {
 		t.Errorf("signatureAlgorithmLists has %d entries", got)
 	}
 }

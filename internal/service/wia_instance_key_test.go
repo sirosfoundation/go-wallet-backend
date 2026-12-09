@@ -10,6 +10,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 // Rule: a WIA is only issued when the instance key has verified FIDO2 evidence.
@@ -151,7 +152,7 @@ func TestWIAInstanceKey_NonFIDO2RecordIsNotFIDO2Evidence(t *testing.T) {
 
 	// Directly: the fido2 slot is empty and the type follows the home.
 	rec := &domain.KeyAttestationRecord{Kind: domain.KeyEvidenceAndroidKey, Home: domain.KeyHomeTEE}
-	if fido2VerifiedFromRecord(rec) != nil {
+	if fido2VerifiedFromRecord(rec, sigalg.DefaultSet()) != nil {
 		t.Fatal("non-fido2 record rendered as fido2 evidence")
 	}
 	if got := instanceWSCDType(rec); got != domain.WSCDTypeNativeAndroid {
