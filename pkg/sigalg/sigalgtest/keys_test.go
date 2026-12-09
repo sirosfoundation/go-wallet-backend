@@ -19,14 +19,6 @@ func TestGenerateKeyAndSignJWT(t *testing.T) {
 		if !ok || a.Name != name {
 			t.Fatalf("%s: generated a key of %v", name, a)
 		}
-		// Hardware-only algorithms come wrapped, and sign through the wrapper.
-		_, wrapped := key.(hardware)
-		if wrapped == a.SoftwareSigning {
-			t.Errorf("%s: wrapped = %v", name, wrapped)
-		}
-		if wrapped && Hardware(key.(hardware).Unwrap()).Public() == nil {
-			t.Errorf("%s: wrapper lost the key", name)
-		}
 
 		for _, header := range []map[string]any{nil, {"typ": "test"}} {
 			parts := strings.Split(SignJWT(t, key, header, []byte(`{"a":1}`)), ".")

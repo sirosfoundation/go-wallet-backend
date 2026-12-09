@@ -43,10 +43,9 @@ type Algorithm struct {
 	// Registered reports whether the JWS name is in the IANA JOSE registry.
 	// Algorithms that are not registered are never in the default Set.
 	Registered bool
-	// SoftwareSigning reports whether an in-memory private key may sign. It
-	// is false where the only implementation is not constant time; such an
-	// algorithm signs through a hardware-backed crypto.Signer only.
-	SoftwareSigning bool
+	// Signs reports whether this service signs with the algorithm. Brainpool
+	// is verified only: no wallet provider key of ours is a Brainpool key.
+	Signs bool
 
 	hash   crypto.Hash // 0: the message itself is signed
 	keyOK  func(pub crypto.PublicKey) bool
@@ -79,8 +78,8 @@ func (a *Algorithm) Sign(signer crypto.Signer, input []byte) ([]byte, error) {
 	if signer == nil || !a.keyOK(signer.Public()) {
 		return nil, fmt.Errorf("signer key does not match %s", a.Name)
 	}
-	if !a.SoftwareSigning && isSoftwareKey(signer) {
-		return nil, fmt.Errorf("%s signs with a hardware-backed key only", a.Name)
+	if !a.Signs {
+		return nil, fmt.Errorf("%s is verified only", a.Name)
 	}
 	sig, err := signer.Sign(rand.Reader, a.digest(input), a.opts)
 	if err != nil {
@@ -98,15 +97,6 @@ func (a *Algorithm) digest(input []byte) []byte {
 	return h.Sum(nil)
 }
 
-// isSoftwareKey reports whether signer holds its private key in memory.
-func isSoftwareKey(signer crypto.Signer) bool {
-	switch signer.(type) {
-	case *ecdsa.PrivateKey, ed25519.PrivateKey, ed448.PrivateKey, *mldsa.PrivateKey:
-		return true
-	}
-	return false
-}
-
 // all is the table. Order is the order of the default Set.
 var all = []*Algorithm{
 	ecdsaAlg("ES256", -7, elliptic.P256(), crypto.SHA256, true),
@@ -116,7 +106,7 @@ var all = []*Algorithm{
 		// RFC 8037 "EdDSA" is what deployed verifiers expect for Ed25519;
 		// the fully-specified RFC 9864 name is accepted as well.
 		Name: "Ed25519", JWS: "EdDSA", Accept: []string{"EdDSA", "Ed25519"}, COSE: -8,
-		Registered: true, SoftwareSigning: true, opts: crypto.Hash(0),
+		Registered: true, Signs: true, opts: crypto.Hash(0),
 		keyOK: func(pub crypto.PublicKey) bool {
 			k, ok := pub.(ed25519.PublicKey)
 			return ok && len(k) == ed25519.PublicKeySize
@@ -131,7 +121,7 @@ var all = []*Algorithm{
 		// Ed448 is accepted under its fully-specified name only: "EdDSA"
 		// does not say which curve signed.
 		Name: "Ed448", JWS: "Ed448", Accept: []string{"Ed448"}, COSE: -53,
-		Registered: true, SoftwareSigning: true, opts: crypto.Hash(0),
+		Registered: true, Signs: true, opts: crypto.Hash(0),
 		keyOK: func(pub crypto.PublicKey) bool {
 			k, ok := pub.(ed448.PublicKey)
 			return ok && len(k) == ed448.PublicKeySize
@@ -155,7 +145,7 @@ func ecdsaAlg(name string, cose int64, curve elliptic.Curve, hash crypto.Hash, r
 	size := (curve.Params().BitSize + 7) / 8
 	return &Algorithm{
 		Name: name, JWS: name, Accept: []string{name}, COSE: cose,
-		Registered: registered, SoftwareSigning: registered, hash: hash, opts: hash,
+		Registered: registered, Signs: registered, hash: hash, opts: hash,
 		keyOK: func(pub crypto.PublicKey) bool {
 			k, ok := pub.(*ecdsa.PublicKey)
 			return ok && k.Curve == curve
@@ -179,7 +169,7 @@ func brainpoolAlg(name string, cose int64, curve elliptic.Curve, hash crypto.Has
 func mldsaAlg(name string, cose int64, params mldsa.Parameters) *Algorithm {
 	return &Algorithm{
 		Name: name, JWS: name, Accept: []string{name}, COSE: cose,
-		Registered: true, SoftwareSigning: true, opts: &mldsa.Options{},
+		Registered: true, Signs: true, opts: &mldsa.Options{},
 		keyOK: func(pub crypto.PublicKey) bool {
 			k, ok := pub.(*mldsa.PublicKey)
 			return ok && k != nil && k.Parameters() == params
