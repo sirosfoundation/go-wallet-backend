@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -33,17 +34,31 @@ import (
 // published key. This holds for every algorithm, while the instance key in the
 // same request stays on P-256: the two uses are independent.
 func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
-	// The x5c entry is carried, not verified, here; one certificate serves.
-	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// A P-256 CA certifies each provider key, so the x5c leaf is a
+	// certificate for the very key that signs (an algorithm-matched chain).
+	// The standard library has no certificate encoding for Ed448 and
+	// Brainpool keys; those carry the CA certificate as a placeholder.
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(1)},
-		&x509.Certificate{SerialNumber: big.NewInt(1)}, &certKey.PublicKey, certKey)
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certChain := []string{base64.StdEncoding.EncodeToString(certDER)}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matched := map[string]bool{}
+	defer func() {
+		for _, name := range []string{"ES256", "ES384", "ES512", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+			if !matched[name] {
+				t.Errorf("%s ran without a certificate for its own key", name)
+			}
+		}
+	}()
 
 	for _, a := range sigalg.All() {
 		t.Run(a.Name, func(t *testing.T) {
@@ -58,6 +73,20 @@ func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
 			}
 			cfg.WalletProvider.Attestation = config.AttestationConfig{LifetimeSeconds: 3600}
 
+			x5cVerified := map[string]bool{}
+			certChain := []string{base64.StdEncoding.EncodeToString(caDER)}
+			var leaf *x509.Certificate
+			if leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2)}, caCert, key.Public(), caKey); err == nil {
+				if leaf, err = x509.ParseCertificate(leafDER); err != nil {
+					t.Fatalf("parse the leaf certificate: %v", err)
+				}
+				if err := leaf.CheckSignatureFrom(caCert); err != nil {
+					t.Fatalf("leaf does not chain to the CA: %v", err)
+				}
+				certChain = []string{base64.StdEncoding.EncodeToString(leafDER), base64.StdEncoding.EncodeToString(caDER)}
+				matched[a.Name] = true
+			}
+
 			wp := &WalletProviderService{cfg: cfg, logger: zap.NewNop(), signer: key, certChain: certChain}
 			jwtSigner, err := wp.newJWTSigner(key)
 			if err != nil {
@@ -66,10 +95,29 @@ func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
 			wp.jwtSigner = jwtSigner
 
 			// verify parses tok with the provider key, accepting its algorithm only.
+			// Where the token carries x5c, it is verified with the key of its
+			// leaf certificate, as a relying party would, and that key is the
+			// provider key.
 			verify := func(what, tok string) {
 				t.Helper()
-				parsed, err := jwt.Parse(tok, func(*jwt.Token) (interface{}, error) {
-					return key.Public(), nil
+				parsed, err := jwt.Parse(tok, func(tk *jwt.Token) (interface{}, error) {
+					x5c, _ := tk.Header["x5c"].([]interface{})
+					if leaf == nil || len(x5c) == 0 {
+						return key.Public(), nil
+					}
+					der, err := base64.StdEncoding.DecodeString(x5c[0].(string))
+					if err != nil {
+						return nil, err
+					}
+					cert, err := x509.ParseCertificate(der)
+					if err != nil {
+						return nil, err
+					}
+					if !cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(key.Public()) {
+						return nil, errors.New("the x5c leaf is not a certificate for the signing key")
+					}
+					x5cVerified[what] = true
+					return cert.PublicKey, nil
 				}, jwt.WithValidMethods([]string{a.JWS}), jwt.WithoutClaimsValidation())
 				if err != nil {
 					t.Fatalf("%s does not verify as %s: %v", what, a.JWS, err)
@@ -109,6 +157,9 @@ func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
 				t.Fatalf("GenerateKeyAttestation: %v", err)
 			}
 			verify("key attestation", ka)
+			if leaf != nil && (!x5cVerified["key attestation"] || !x5cVerified["WIA"]) {
+				t.Errorf("verified through the x5c leaf: %v, want the WIA and the key attestation", x5cVerified)
+			}
 
 			rec = httptest.NewRecorder()
 			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json", nil))
