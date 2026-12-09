@@ -5,7 +5,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -232,5 +234,102 @@ func TestECDSADERToRaw(t *testing.T) {
 	}
 	if _, err := sigalg.ECDSADERToRaw([]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x00}, 32); err == nil {
 		t.Error("trailing data accepted")
+	}
+}
+
+// The golang-jwt methods this package registers sign with a crypto.Signer and
+// refuse any other key, and a key of another algorithm.
+func TestJWTMethodSign(t *testing.T) {
+	for _, a := range sigalg.All() {
+		for _, name := range a.Accept {
+			m := jwt.GetSigningMethod(name)
+			if !strings.Contains(fmt.Sprintf("%T", m), "sigalg.") {
+				continue // golang-jwt's own method
+			}
+			if m.Alg() != name {
+				t.Errorf("Alg() = %q, want %q", m.Alg(), name)
+			}
+			key := sigalgtest.GenerateKey(t, a.Name)
+			sig, err := m.Sign("header.payload", key)
+			if err != nil {
+				t.Fatalf("%s: Sign: %v", name, err)
+			}
+			if err := m.Verify("header.payload", sig, key.Public()); err != nil {
+				t.Errorf("%s: Verify: %v", name, err)
+			}
+			if _, err := m.Sign("header.payload", key.Public()); err == nil {
+				t.Errorf("%s: signed with a public key", name)
+			}
+			if _, err := m.Sign("header.payload", sigalgtest.GenerateKey(t, "ES256")); err == nil {
+				t.Errorf("%s: signed with a P-256 key", name)
+			}
+			if err := m.Verify("header.payload", sig, sigalgtest.GenerateKey(t, "ES256").Public()); err == nil {
+				t.Errorf("%s: verified under a P-256 key", name)
+			}
+		}
+	}
+}
+
+func TestLookupsAndSetEdges(t *testing.T) {
+	for _, a := range sigalg.All() {
+		got, ok := sigalg.ByCOSE(a.COSE)
+		if !ok || got != a {
+			t.Errorf("sigalg.ByCOSE(%d) = %v, want %s", a.COSE, got, a.Name)
+		}
+		if a.String() != a.Name {
+			t.Errorf("String() = %q", a.String())
+		}
+	}
+	if _, ok := sigalg.ByCOSE(-257); ok {
+		t.Error("ByCOSE knows RS256")
+	}
+
+	// JWSNames is every header value the Set accepts.
+	names := sigalg.MustSet("ES256", "Ed25519", "ML-DSA-44").JWSNames()
+	want := map[string]bool{"ES256": true, "EdDSA": true, "Ed25519": true, "ML-DSA-44": true}
+	if len(names) != len(want) {
+		t.Errorf("JWSNames = %v", names)
+	}
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("JWSNames has %q", n)
+		}
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("MustSet accepted an unknown name")
+		}
+	}()
+	sigalg.MustSet("nope")
+}
+
+// Keys and signatures outside the table are refused, not passed on.
+func TestRefusals(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sigalg.DefaultSet().AcceptKey(&rsaKey.PublicKey); err == nil {
+		t.Error("AcceptKey took an RSA key")
+	}
+	if err := sigalg.DefaultSet().Verify("RS256", &rsaKey.PublicKey, []byte("x"), []byte("y")); err == nil {
+		t.Error("Verify took an RSA key")
+	}
+	es256, _ := sigalg.ByName("ES256")
+	if _, err := es256.Sign(sigalgtest.GenerateKey(t, "ES384"), []byte("x")); err == nil {
+		t.Error("ES256 signed with a P-384 key")
+	}
+	// A signature of the wrong length is refused before verification.
+	for _, name := range []string{"Ed25519", "Ed448", "ML-DSA-44", "ES256"} {
+		a, _ := sigalg.ByName(name)
+		key := sigalgtest.GenerateKey(t, name)
+		sig, err := a.Sign(key, []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Verify(key.Public(), []byte("x"), sig[:len(sig)-1]); err == nil {
+			t.Errorf("%s: short signature verified", name)
+		}
 	}
 }
