@@ -22,6 +22,12 @@ func TestCryptoSigner_AlgorithmFollowsKey(t *testing.T) {
 		t.Run(a.Name, func(t *testing.T) {
 			key := sigalgtest.GenerateKey(t, a.Name)
 			signer, err := NewCryptoSignerFor(key, allAlgs())
+			if !a.Signs {
+				if err == nil {
+					t.Fatalf("a %s key was accepted for signing", a.Name)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,11 +79,11 @@ func TestCryptoSigner_AllowedAlgorithms(t *testing.T) {
 	for _, a := range sigalg.All() {
 		key := sigalgtest.GenerateKey(t, a.Name)
 		// The default is the registered algorithms.
-		if _, err := NewCryptoSigner(key); (err == nil) != a.Registered {
+		if _, err := NewCryptoSigner(key); (err == nil) != (a.Registered && a.Signs) {
 			t.Errorf("default, %s: err = %v", a.Name, err)
 		}
 		only := sigalg.MustSet("ML-DSA-65", "BP512R1")
-		want := a.Name == "ML-DSA-65" || a.Name == "BP512R1"
+		want := a.Name == "ML-DSA-65" // BP512R1 is listed, and verified only
 		if _, err := NewCryptoSignerFor(key, only); (err == nil) != want {
 			t.Errorf("explicit list, %s: err = %v", a.Name, err)
 		}
@@ -100,17 +106,20 @@ func TestCryptoSigner_RejectsUnsupportedKeys(t *testing.T) {
 	}
 }
 
-// A Brainpool key held in memory is wrapped (its algorithm is listed) but
-// refuses to sign; behind a hardware signer it signs.
-func TestCryptoSigner_BrainpoolNeedsHardware(t *testing.T) {
-	wrapped := sigalgtest.GenerateKey(t, "BP384R1")
-	soft := wrapped.(interface{ Unwrap() crypto.Signer }).Unwrap()
-	signer, err := NewCryptoSignerFor(soft, allAlgs())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := signer.SignToken(signer.NewToken(jwt.MapClaims{})); err == nil {
-		t.Error("an in-memory Brainpool key signed")
+// opaqueSigner presents a key the way a PKCS#11 or HSM signer does.
+type opaqueSigner struct{ crypto.Signer }
+
+// A Brainpool key is refused for signing even when its algorithm is listed,
+// in memory or behind an opaque signer.
+func TestCryptoSigner_BrainpoolIsVerifiedOnly(t *testing.T) {
+	for _, name := range []string{"BP384R1", "BP512R1"} {
+		key := sigalgtest.GenerateKey(t, name)
+		if _, err := NewCryptoSignerFor(key, allAlgs()); err == nil {
+			t.Errorf("an in-memory %s key was accepted for signing", name)
+		}
+		if _, err := NewCryptoSignerFor(opaqueSigner{key}, sigalg.MustSet(name)); err == nil {
+			t.Errorf("an opaque %s key was accepted for signing", name)
+		}
 	}
 }
 

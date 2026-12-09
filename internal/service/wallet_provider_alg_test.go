@@ -89,6 +89,13 @@ func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
 
 			wp := &WalletProviderService{cfg: cfg, logger: zap.NewNop(), signer: key, certChain: certChain}
 			jwtSigner, err := wp.newJWTSigner(key)
+			if !a.Signs {
+				// Brainpool is verified only: no provider key of that kind.
+				if err == nil {
+					t.Fatalf("a %s provider key was accepted", a.Name)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +205,8 @@ func TestWalletProvider_SigningAlgorithms(t *testing.T) {
 		{nil, "BP384R1", false},
 		{[]string{"ML-DSA-65"}, "ML-DSA-65", true},
 		{[]string{"ML-DSA-65"}, "ES256", false},
-		{[]string{"BP384R1"}, "BP384R1", true},
+		// Brainpool is verified only: listed or not, no provider key.
+		{[]string{"BP384R1"}, "BP384R1", false},
 		{[]string{"nope"}, "ES256", false},
 	} {
 		cfg := &config.Config{}

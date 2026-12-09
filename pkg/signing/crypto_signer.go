@@ -26,7 +26,8 @@ func NewCryptoSigner(s crypto.Signer) (*CryptoSigner, error) {
 }
 
 // NewCryptoSignerFor wraps a crypto.Signer whose key's algorithm is in
-// allowed: the list of this use of the key.
+// allowed: the list of this use of the key. A key of an algorithm the service
+// only verifies (Brainpool) is refused.
 func NewCryptoSignerFor(s crypto.Signer, allowed sigalg.Set) (*CryptoSigner, error) {
 	if s == nil {
 		return nil, errors.New("signer is nil")
@@ -34,6 +35,9 @@ func NewCryptoSignerFor(s crypto.Signer, allowed sigalg.Set) (*CryptoSigner, err
 	alg, err := allowed.AcceptKey(s.Public())
 	if err != nil {
 		return nil, err
+	}
+	if !alg.Signs {
+		return nil, fmt.Errorf("%s is verified only: it is not a signing algorithm", alg.Name)
 	}
 	return &CryptoSigner{signer: s, alg: alg}, nil
 }

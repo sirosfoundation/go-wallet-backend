@@ -1466,11 +1466,9 @@ type WalletProviderConfig struct {
 	// algorithm follows the key; a key whose algorithm is not listed is
 	// refused at startup. Names as for wallet_provider.wia.pop_algorithms.
 	// Empty means every algorithm with an IANA-registered JWS name. The
-	// Brainpool algorithms sign with a hardware-held key only. The PKCS#11
-	// key loader (wallet_provider.pkcs11) reads P-256, P-384 and P-521 keys,
-	// so a Brainpool provider key becomes loadable when that loader reads
-	// Brainpool curves; verification of Brainpool signatures is available
-	// today. This list covers the provider's key only: instance keys and
+	// Brainpool algorithms are verified only and are refused in this list.
+	// The PKCS#11 key loader (wallet_provider.pkcs11) reads P-256, P-384 and
+	// P-521 keys. This list covers the provider's key only: instance keys and
 	// attested keys have their own lists. The authorization server signs with
 	// ES256, ES384 or EdDSA: with a provider key of another algorithm, give
 	// it its own key in as.signing_key_path.
@@ -3372,6 +3370,13 @@ func (c *Config) validateSignatureAlgorithms() error {
 	for key, names := range c.signatureAlgorithmLists() {
 		if _, err := sigalg.NewSet(names...); err != nil {
 			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	// The provider's key signs; an algorithm that is verified only has no
+	// place in its list.
+	for _, name := range c.WalletProvider.SigningAlgorithms {
+		if a, ok := sigalg.ByName(name); ok && !a.Signs {
+			return fmt.Errorf("wallet_provider.signing_algorithms: %s is verified only", name)
 		}
 	}
 	return nil

@@ -3716,6 +3716,16 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 			}
 		}
 	}
+	// Brainpool is verified only: accepted in the verification lists (above),
+	// refused in the provider's signing list.
+	for _, name := range []string{"BP384R1", "BP512R1"} {
+		c := &Config{}
+		c.WalletProvider.SigningAlgorithms = []string{"ES256", name}
+		err := c.validateSignatureAlgorithms()
+		if err == nil || !strings.Contains(err.Error(), "wallet_provider.signing_algorithms") || !strings.Contains(err.Error(), "verified only") {
+			t.Errorf("signing_algorithms with %s: err = %v", name, err)
+		}
+	}
 	// Every list is covered by validation.
 	if got := len((&Config{}).signatureAlgorithmLists()); got != 3 {
 		t.Errorf("signatureAlgorithmLists has %d entries", got)
