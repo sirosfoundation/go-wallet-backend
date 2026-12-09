@@ -1,11 +1,17 @@
 package jwk
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"testing"
+
+	"github.com/gematik/zero-lab/go/brainpool"
+
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 )
 
 func TestThumbprint(t *testing.T) {
@@ -133,9 +139,11 @@ func TestParseECPublicKey_WrongKeyType(t *testing.T) {
 
 func TestCurveForName(t *testing.T) {
 	for name, curve := range map[string]elliptic.Curve{
-		"P-256": elliptic.P256(),
-		"P-384": elliptic.P384(),
-		"P-521": elliptic.P521(),
+		"P-256":  elliptic.P256(),
+		"P-384":  elliptic.P384(),
+		"P-521":  elliptic.P521(),
+		"BP-384": brainpool.P384r1(),
+		"BP-512": brainpool.P512r1(),
 	} {
 		if got := CurveForName(name); got != curve {
 			t.Errorf("CurveForName(%q) mismatch", name)
@@ -144,7 +152,7 @@ func TestCurveForName(t *testing.T) {
 			t.Errorf("NameForCurve(%s) = %q", name, got)
 		}
 	}
-	for _, name := range []string{"P-224", "secp256k1", "unsupported", ""} {
+	for _, name := range []string{"P-224", "secp256k1", "BP-256", "BP-320", "unsupported", ""} {
 		if c := CurveForName(name); c != nil {
 			t.Errorf("expected nil for %q curve", name)
 		}
@@ -154,86 +162,124 @@ func TestCurveForName(t *testing.T) {
 	}
 }
 
-// A key on each supported curve survives the JWK round trip, coordinates at
-// the curve's own width.
-func TestParseECPublicKey_AllCurves(t *testing.T) {
-	for _, crv := range []string{"P-256", "P-384", "P-521"} {
-		t.Run(crv, func(t *testing.T) {
-			curve := CurveForName(crv)
-			key, err := ecdsa.GenerateKey(curve, rand.Reader)
+// A key of every supported kind survives FromPublicKey and ParsePublicKey,
+// and its thumbprint is stable across the round trip.
+func TestPublicKeyRoundTrip(t *testing.T) {
+	for _, name := range sigalgtest.AllNames() {
+		t.Run(name, func(t *testing.T) {
+			pub := sigalgtest.GenerateKey(t, name).Public()
+			m, err := FromPublicKey(pub)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("FromPublicKey: %v", err)
 			}
-			size := (curve.Params().BitSize + 7) / 8
-			got, err := ParseECPublicKey(map[string]interface{}{
-				"kty": "EC",
-				"crv": crv,
-				"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, size))),
-				"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, size))),
-			})
+			got, err := ParsePublicKey(m)
 			if err != nil {
-				t.Fatalf("ParseECPublicKey: %v", err)
+				t.Fatalf("ParsePublicKey: %v", err)
 			}
-			if !got.Equal(&key.PublicKey) {
+			if !got.(interface{ Equal(crypto.PublicKey) bool }).Equal(pub) {
 				t.Fatal("parsed key differs from the original")
+			}
+			tp, err := Thumbprint(m)
+			if err != nil || tp == "" {
+				t.Fatalf("Thumbprint: %q, %v", tp, err)
+			}
+			// Extra members do not change the thumbprint.
+			m["kid"], m["use"] = "k1", "sig"
+			if tp2, _ := Thumbprint(m); tp2 != tp {
+				t.Error("thumbprint depends on members outside the required ones")
 			}
 		})
 	}
 }
 
-// Coordinates of one curve presented under another curve's name are refused.
+// Coordinates of one curve presented under another curve's name are refused,
+// Brainpool included.
 func TestParseECPublicKey_CoordinatesOfAnotherCurve(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	p384 := sigalgtest.GenerateKey(t, "ES384").Public()
+	m, err := FromPublicKey(p384)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = ParseECPublicKey(map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-384",
-		"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
-		"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
-	})
-	if err == nil {
-		t.Fatal("expected a P-256 point to be refused as P-384")
+	for _, crv := range []string{"P-256", "BP-384", "BP-512", "P-521"} {
+		m["crv"] = crv
+		if _, err := ParsePublicKey(m); err == nil {
+			t.Errorf("a P-384 point was accepted as %s", crv)
+		}
+	}
+	bp := sigalgtest.GenerateKey(t, "BP384R1").Public()
+	m, err = FromPublicKey(bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["crv"] = "P-384"
+	if _, err := ParsePublicKey(m); err == nil {
+		t.Error("a brainpoolP384r1 point was accepted as P-384")
 	}
 }
 
-func TestCheckAlgMatchesKey(t *testing.T) {
-	keys := map[string]*ecdsa.PrivateKey{}
-	for alg, curve := range map[string]elliptic.Curve{
-		"ES256": elliptic.P256(), "ES384": elliptic.P384(), "ES512": elliptic.P521(),
-	} {
-		k, err := ecdsa.GenerateKey(curve, rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys[alg] = k
-		if got := ECDSAAlgForCurve(curve); got != alg {
-			t.Errorf("ECDSAAlgForCurve = %q, want %q", got, alg)
-		}
-	}
-	for keyAlg, k := range keys {
-		for _, alg := range []string{"ES256", "ES384", "ES512", "RS256", "none", ""} {
-			err := CheckAlgMatchesKey(alg, &k.PublicKey)
-			if (err == nil) != (alg == keyAlg) {
-				t.Errorf("alg %q with a %s key: err = %v", alg, keyAlg, err)
-			}
-		}
-	}
-
-	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+// RFC 8037 Appendix A.3: the thumbprint of the Ed25519 key of A.2.
+func TestThumbprint_RFC8037(t *testing.T) {
+	got, err := Thumbprint(map[string]interface{}{
+		"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckAlgMatchesKey("ES256", &p224.PublicKey); err == nil {
-		t.Error("expected a P-224 key to be refused")
+	if want := "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"; got != want {
+		t.Errorf("thumbprint = %s, want %s", got, want)
 	}
-	if got := ECDSAAlgForCurve(elliptic.P224()); got != "" {
-		t.Errorf("ECDSAAlgForCurve(P-224) = %q, want empty", got)
-	}
+}
 
-	// Keys that are not ECDSA carry no curve to compare.
-	if err := CheckAlgMatchesKey("EdDSA", []byte("not an ecdsa key")); err != nil {
-		t.Errorf("non-ECDSA key: %v", err)
+// The members hashed are the required ones of each key type, in order: an EC
+// thumbprint keeps the form it always had, and an AKP thumbprint covers alg,
+// kty and pub (RFC 9964 §6).
+func TestThumbprint_Input(t *testing.T) {
+	sum := func(s string) string {
+		h := sha256.Sum256([]byte(s))
+		return base64.RawURLEncoding.EncodeToString(h[:])
+	}
+	for name, tc := range map[string]struct {
+		jwk   map[string]interface{}
+		input string
+	}{
+		"EC":  {map[string]interface{}{"kty": "EC", "crv": "P-384", "x": "eA", "y": "eQ", "d": "secret"}, `{"crv":"P-384","kty":"EC","x":"eA","y":"eQ"}`},
+		"AKP": {map[string]interface{}{"kty": "AKP", "alg": "ML-DSA-65", "pub": "cHVi", "priv": "secret"}, `{"alg":"ML-DSA-65","kty":"AKP","pub":"cHVi"}`},
+		"OKP": {map[string]interface{}{"kty": "OKP", "crv": "Ed448", "x": "eA"}, `{"crv":"Ed448","kty":"OKP","x":"eA"}`},
+	} {
+		got, err := Thumbprint(tc.jwk)
+		if err != nil || got != sum(tc.input) {
+			t.Errorf("%s: thumbprint = %q, %v; want the hash of %s", name, got, err, tc.input)
+		}
+	}
+	for name, jwk := range map[string]map[string]interface{}{
+		"AKP without alg": {"kty": "AKP", "pub": "cHVi"},
+		"OKP without x":   {"kty": "OKP", "crv": "Ed448"},
+		"RSA":             {"kty": "RSA", "n": "bg", "e": "AQAB"},
+	} {
+		if _, err := Thumbprint(jwk); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestParsePublicKey_Refusals(t *testing.T) {
+	b64 := base64.RawURLEncoding.EncodeToString
+	for name, jwk := range map[string]map[string]interface{}{
+		"unknown kty":             {"kty": "oct", "k": "eA"},
+		"OKP X25519":              {"kty": "OKP", "crv": "X25519", "x": b64(make([]byte, 32))},
+		"Ed25519 wrong size":      {"kty": "OKP", "crv": "Ed25519", "x": b64(make([]byte, 57))},
+		"Ed448 wrong size":        {"kty": "OKP", "crv": "Ed448", "x": b64(make([]byte, 32))},
+		"OKP bad base64":          {"kty": "OKP", "crv": "Ed448", "x": "***"},
+		"AKP without alg":         {"kty": "AKP", "pub": b64(make([]byte, 1312))},
+		"AKP unknown alg":         {"kty": "AKP", "alg": "ML-DSA-99", "pub": b64(make([]byte, 1312))},
+		"AKP size of another set": {"kty": "AKP", "alg": "ML-DSA-65", "pub": b64(make([]byte, 1312))},
+		"AKP bad base64":          {"kty": "AKP", "alg": "ML-DSA-44", "pub": "***"},
+	} {
+		if _, err := ParsePublicKey(jwk); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	if _, err := FromPublicKey("not a key"); err == nil {
+		t.Error("FromPublicKey accepted a non-key")
 	}
 }

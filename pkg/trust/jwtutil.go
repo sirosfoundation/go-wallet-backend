@@ -3,8 +3,6 @@ package trust
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,12 +13,14 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sirosfoundation/go-cryptoutil"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 	jwkutil "github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 // ExtractKeyMaterialFromJWT extracts key material (x5c or jwk) from a JWT header.
@@ -270,12 +270,6 @@ func VerifyJWTWithEmbeddedKey(jwtStr string, ext ...*cryptoutil.Extensions) (*Ke
 		return nil, ErrNoEmbeddedKey
 	}
 
-	// Verify the JWT signature using the extracted public key
-	signingMethod := jwt.GetSigningMethod(header.Alg)
-	if signingMethod == nil {
-		return nil, fmt.Errorf("unsupported JWT algorithm: %s", header.Alg)
-	}
-
 	// The signed data is header.payload (parts[0] + "." + parts[1])
 	signingInput := parts[0] + "." + parts[1]
 
@@ -286,68 +280,52 @@ func VerifyJWTWithEmbeddedKey(jwtStr string, ext ...*cryptoutil.Extensions) (*Ke
 	}
 
 	// Verify using golang-jwt's signing method
-	if err := verifyWithKey(signingMethod, signingInput, sig, pubKey); err != nil {
+	if err := verifyWithKey(header.Alg, signingInput, sig, pubKey); err != nil {
 		return nil, fmt.Errorf("JWT signature verification failed: %w", err)
 	}
 
 	return km, nil
 }
 
-// verifyWithKey verifies sig with method after checking that an ECDSA key sits
-// on the curve the algorithm names; golang-jwt checks only the signature
-// length, so ES256 over a P-384 key would otherwise be attempted.
-func verifyWithKey(method jwt.SigningMethod, signingInput string, sig []byte, pubKey crypto.PublicKey) error {
-	if err := jwkutil.CheckAlgMatchesKey(method.Alg(), pubKey); err != nil {
-		return err
+// jwtAlgs is the Set of signature algorithms accepted on JWTs verified here.
+var jwtAlgs atomic.Pointer[sigalg.Set]
+
+// SetJWTAlgorithms sets the signature algorithms accepted on the JWTs this
+// package verifies (signed issuer metadata, request objects, status list
+// tokens). It is called once at startup from trust.jwt_algorithms; until then
+// sigalg.DefaultSet applies. RSA keys are outside the Set: they verify under
+// the RSA algorithms golang-jwt implements.
+func SetJWTAlgorithms(s sigalg.Set) { jwtAlgs.Store(&s) }
+
+func acceptedJWTAlgs() sigalg.Set {
+	if s := jwtAlgs.Load(); s != nil {
+		return *s
 	}
-	return method.Verify(signingInput, sig, pubKey)
+	return sigalg.DefaultSet()
 }
 
-// jwkToPublicKey converts a JWK map to a crypto.PublicKey.
-// Supports EC (P-256, P-384, P-521), RSA, and OKP (Ed25519) key types.
+// verifyWithKey verifies a JWS signature under header value alg. The key
+// decides the algorithm: alg must name it, so a signature is never checked
+// with an algorithm bound to another curve or kind of key.
+func verifyWithKey(alg, signingInput string, sig []byte, pubKey crypto.PublicKey) error {
+	if _, ok := pubKey.(*rsa.PublicKey); ok {
+		method := jwt.GetSigningMethod(alg)
+		switch method.(type) {
+		case *jwt.SigningMethodRSA, *jwt.SigningMethodRSAPSS:
+			return method.Verify(signingInput, sig, pubKey)
+		}
+		return fmt.Errorf("alg %q does not match an RSA key", alg)
+	}
+	return acceptedJWTAlgs().Verify(alg, pubKey, []byte(signingInput), sig)
+}
+
+// jwkToPublicKey converts a JWK map to a crypto.PublicKey: RSA here, every
+// other key type through package jwk.
 func jwkToPublicKey(jwk map[string]any) (crypto.PublicKey, error) {
-	kty, _ := jwk["kty"].(string)
-
-	switch kty {
-	case "EC":
-		return ecJWKToPublicKey(jwk)
-	case "RSA":
+	if kty, _ := jwk["kty"].(string); kty == "RSA" {
 		return rsaJWKToPublicKey(jwk)
-	case "OKP":
-		return okpJWKToPublicKey(jwk)
-	default:
-		return nil, fmt.Errorf("unsupported JWK key type: %s", kty)
 	}
-}
-
-func ecJWKToPublicKey(jwk map[string]any) (*ecdsa.PublicKey, error) {
-	crv, _ := jwk["crv"].(string)
-
-	curve := jwkutil.CurveForName(crv)
-	if curve == nil {
-		return nil, fmt.Errorf("unsupported EC curve: %s", crv)
-	}
-
-	xStr, _ := jwk["x"].(string)
-	yStr, _ := jwk["y"].(string)
-	if xStr == "" || yStr == "" {
-		return nil, errors.New("EC JWK missing x or y coordinate")
-	}
-
-	xBytes, err := base64.RawURLEncoding.DecodeString(xStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode EC x coordinate: %w", err)
-	}
-	yBytes, err := base64.RawURLEncoding.DecodeString(yStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode EC y coordinate: %w", err)
-	}
-
-	pub, err := jwkutil.BuildECPublicKeyFromCoordinates(curve, xBytes, yBytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse EC public key for %s: %w", crv, err)
-	}
-	return pub, nil
+	return jwkutil.ParsePublicKey(jwk)
 }
 
 func rsaJWKToPublicKey(jwk map[string]any) (*rsa.PublicKey, error) {
@@ -376,29 +354,6 @@ func rsaJWKToPublicKey(jwk map[string]any) (*rsa.PublicKey, error) {
 		N: new(big.Int).SetBytes(nBytes),
 		E: e,
 	}, nil
-}
-
-func okpJWKToPublicKey(jwk map[string]any) (ed25519.PublicKey, error) {
-	crv, _ := jwk["crv"].(string)
-	if crv != "Ed25519" {
-		return nil, fmt.Errorf("unsupported OKP curve: %s", crv)
-	}
-
-	xStr, _ := jwk["x"].(string)
-	if xStr == "" {
-		return nil, errors.New("OKP JWK missing x coordinate")
-	}
-
-	xBytes, err := base64.RawURLEncoding.DecodeString(xStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode OKP x coordinate: %w", err)
-	}
-
-	if len(xBytes) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("invalid Ed25519 key size: %d", len(xBytes))
-	}
-
-	return ed25519.PublicKey(xBytes), nil
 }
 
 func parseCertificateDER(der []byte, ext ...*cryptoutil.Extensions) (*x509.Certificate, error) {
@@ -434,11 +389,6 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 		return nil, fmt.Errorf("failed to parse JWT header: %w", err)
 	}
 
-	signingMethod := jwt.GetSigningMethod(header.Alg)
-	if signingMethod == nil {
-		return nil, fmt.Errorf("unsupported JWT algorithm: %s", header.Alg)
-	}
-
 	signingInput := parts[0] + "." + parts[1]
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
@@ -460,7 +410,7 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 			if err != nil {
 				continue
 			}
-			if err := verifyWithKey(signingMethod, signingInput, sig, pubKey); err == nil {
+			if err := verifyWithKey(header.Alg, signingInput, sig, pubKey); err == nil {
 				return jwkMap, nil
 			}
 		}
@@ -476,7 +426,7 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 		if err != nil {
 			continue
 		}
-		if err := verifyWithKey(signingMethod, signingInput, sig, pubKey); err == nil {
+		if err := verifyWithKey(header.Alg, signingInput, sig, pubKey); err == nil {
 			return jwkMap, nil
 		}
 	}
