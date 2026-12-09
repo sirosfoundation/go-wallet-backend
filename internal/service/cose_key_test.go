@@ -169,6 +169,59 @@ func TestParseCOSECredentialKey_ShortCoordinate(t *testing.T) {
 	t.Fatal("no key with a leading zero coordinate byte")
 }
 
+// A key may leave out crv when its algorithm is a fully specified identifier,
+// which names the curve; it reads as the same key, with the same thumbprint,
+// as one that states it. A generic identifier needs crv.
+func TestParseCOSECredentialKey_OmittedCurve(t *testing.T) {
+	for alg, name := range map[int64]string{-9: "ES256", -51: "ES384", -52: "ES512", -19: "Ed25519"} {
+		pub := sigalgtest.GenerateKey(t, name).Public()
+		m, err := jwk.FromPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := func(member string) []byte {
+			b, err := base64.RawURLEncoding.DecodeString(m[member].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		key := map[int]any{1: 2, 3: alg, -2: dec("x")}
+		if name == "Ed25519" {
+			key[1] = 1
+		} else {
+			key[-3] = dec("y")
+		}
+		got, err := parseCOSECredentialKey(mustCBOR(t, key))
+		if err != nil {
+			t.Errorf("%s (alg %d) without crv: %v", name, alg, err)
+			continue
+		}
+		want, err := parseCOSECredentialKey(testCOSEKey(t, pub, alg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotTP, _ := jwk.Thumbprint(got.JWK)
+		wantTP, _ := jwk.Thumbprint(want.JWK)
+		if got.Alg.Name != name || gotTP != wantTP {
+			t.Errorf("%s without crv: %s %s, want %s", name, got.Alg.Name, gotTP, wantTP)
+		}
+		// The same key under its generic identifier needs crv.
+		key[3] = got.Alg.COSE
+		if _, err := parseCOSECredentialKey(mustCBOR(t, key)); err == nil {
+			t.Errorf("%s under generic alg %d was accepted without crv", name, got.Alg.COSE)
+		}
+		// A stated curve that is not the implied one is refused.
+		key[3], key[-1] = alg, 2
+		if name == "ES384" {
+			key[-1] = 1
+		}
+		if _, err := parseCOSECredentialKey(mustCBOR(t, key)); err == nil {
+			t.Errorf("%s (alg %d) was accepted with another curve", name, alg)
+		}
+	}
+}
+
 func mustCBOR(t testing.TB, v any) []byte {
 	t.Helper()
 	raw, err := webauthncbor.Marshal(v)

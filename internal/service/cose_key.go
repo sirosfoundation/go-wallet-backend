@@ -43,6 +43,14 @@ var coseFullySpecified = map[int64]string{
 	-19: "Ed25519", // Ed25519
 }
 
+// coseImpliedCurve is the COSE curve each fully specified identifier names.
+var coseImpliedCurve = map[int64]int64{
+	-9:  1, // ESP256: P-256
+	-51: 2, // ESP384: P-384
+	-52: 3, // ESP512: P-521
+	-19: 6, // Ed25519
+}
+
 // coseEdDSA is the generic EdDSA identifier.
 const coseEdDSA = -8
 
@@ -71,7 +79,7 @@ func parseCOSECredentialKey(raw []byte) (*coseCredentialKey, error) {
 	var err error
 	switch head.Kty {
 	case coseKtyEC2, coseKtyOKP:
-		m, err = coseCurveKeyJWK(raw, head.Kty)
+		m, err = coseCurveKeyJWK(raw, head.Kty, head.Alg)
 	case coseKtyAKP:
 		m, err = coseAKPKeyJWK(raw, head.Alg)
 	default:
@@ -101,7 +109,11 @@ func parseCOSECredentialKey(raw []byte) (*coseCredentialKey, error) {
 }
 
 // coseCurveKeyJWK reads an EC2 or OKP COSE_Key as a JWK.
-func coseCurveKeyJWK(raw []byte, kty int64) (map[string]interface{}, error) {
+//
+// The crv parameter may be left out when alg is a fully specified identifier,
+// which names the curve itself (RFC 9864); the generic identifiers (ES256,
+// EdDSA, ...) do not, and need it.
+func coseCurveKeyJWK(raw []byte, kty, alg int64) (map[string]interface{}, error) {
 	var k struct {
 		Crv int64  `cbor:"-1,keyasint"`
 		X   []byte `cbor:"-2,keyasint"`
@@ -109,6 +121,13 @@ func coseCurveKeyJWK(raw []byte, kty int64) (map[string]interface{}, error) {
 	}
 	if err := webauthncbor.Unmarshal(raw, &k); err != nil {
 		return nil, fmt.Errorf("decode COSE key: %w", err)
+	}
+	if k.Crv == 0 {
+		implied, ok := coseImpliedCurve[alg]
+		if !ok {
+			return nil, fmt.Errorf("COSE key names no curve and algorithm %d does not imply one", alg)
+		}
+		k.Crv = implied
 	}
 	curve, ok := coseCurves[k.Crv]
 	if !ok || curve.kty != kty {
