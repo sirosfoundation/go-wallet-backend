@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/issuermetadata"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/passkeyalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
@@ -3379,25 +3380,10 @@ func (c *Config) validateSignatureAlgorithms() error {
 			return fmt.Errorf("%s: %w", key, err)
 		}
 	}
-	// Passkeys may also use RS256, which has no entry in the sigalg table.
-	var rest []string
-	rs256 := 0
-	for _, name := range c.Server.PasskeyAlgorithms {
-		if name == PasskeyAlgRS256 {
-			rs256++
-			continue
-		}
-		rest = append(rest, name)
-	}
-	if rs256 > 1 {
-		return fmt.Errorf("server.passkey_algorithms: signature algorithm %q listed twice", PasskeyAlgRS256)
-	}
-	if _, err := sigalg.NewSet(rest...); err != nil {
+	// Passkeys have their own table: it adds RS256, and a list must leave
+	// something the WebAuthn library verifies.
+	if _, err := passkeyalg.Resolve(c.Server.PasskeyAlgorithms); err != nil {
 		return fmt.Errorf("server.passkey_algorithms: %w", err)
 	}
 	return nil
 }
-
-// PasskeyAlgRS256 is the one name server.passkey_algorithms accepts beyond
-// the sigalg table.
-const PasskeyAlgRS256 = "RS256"

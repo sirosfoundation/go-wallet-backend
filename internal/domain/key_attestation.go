@@ -65,6 +65,12 @@ type KeyAttestationRecord struct {
 	// nil when the evidence does not say.
 	DeviceLocked *bool `json:"device_locked,omitempty" bson:"device_locked,omitempty"`
 
+	// KeyAlgorithm is the signature algorithm of the attested key (a name
+	// from pkg/sigalg), recorded so the record can be re-checked against the
+	// algorithms currently accepted. Empty on records stored before it was
+	// recorded, all of which are for P-256 keys.
+	KeyAlgorithm string `json:"key_algorithm,omitempty" bson:"key_algorithm,omitempty"`
+
 	// PatchLevel is the OS patch level reported by the evidence. Optional.
 	PatchLevel string `json:"patch_level,omitempty" bson:"patch_level,omitempty"`
 

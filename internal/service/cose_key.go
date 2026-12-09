@@ -62,48 +62,18 @@ func parseCOSECredentialKey(raw []byte) (*coseCredentialKey, error) {
 	if err := webauthncbor.Unmarshal(raw, &head); err != nil {
 		return nil, fmt.Errorf("decode COSE key: %w", err)
 	}
-	b64 := base64.RawURLEncoding.EncodeToString
-
 	var m map[string]interface{}
+	var err error
 	switch head.Kty {
 	case coseKtyEC2, coseKtyOKP:
-		var k struct {
-			Crv int64  `cbor:"-1,keyasint"`
-			X   []byte `cbor:"-2,keyasint"`
-			Y   []byte `cbor:"-3,keyasint,omitempty"`
-		}
-		if err := webauthncbor.Unmarshal(raw, &k); err != nil {
-			return nil, fmt.Errorf("decode COSE key: %w", err)
-		}
-		curve, ok := coseCurves[k.Crv]
-		if !ok || curve.kty != head.Kty {
-			return nil, fmt.Errorf("unsupported COSE curve %d for key type %d", k.Crv, head.Kty)
-		}
-		if head.Kty == coseKtyEC2 {
-			// A JWK coordinate has the curve's full width (RFC 7518
-			// §6.2.1.2); a shorter one would give another thumbprint.
-			size := (jwk.CurveForName(curve.crv).Params().BitSize + 7) / 8
-			if len(k.X) != size || len(k.Y) != size {
-				return nil, fmt.Errorf("COSE key coordinates are not %d bytes for %s", size, curve.crv)
-			}
-			m = map[string]interface{}{"kty": "EC", "crv": curve.crv, "x": b64(k.X), "y": b64(k.Y)}
-		} else {
-			m = map[string]interface{}{"kty": "OKP", "crv": curve.crv, "x": b64(k.X)}
-		}
+		m, err = coseCurveKeyJWK(raw, head.Kty)
 	case coseKtyAKP:
-		var k struct {
-			Pub []byte `cbor:"-1,keyasint"`
-		}
-		if err := webauthncbor.Unmarshal(raw, &k); err != nil {
-			return nil, fmt.Errorf("decode COSE key: %w", err)
-		}
-		a, ok := sigalg.ByCOSE(head.Alg)
-		if !ok {
-			return nil, fmt.Errorf("unsupported AKP algorithm %d", head.Alg)
-		}
-		m = map[string]interface{}{"kty": "AKP", "alg": a.Name, "pub": b64(k.Pub)}
+		m, err = coseAKPKeyJWK(raw, head.Alg)
 	default:
-		return nil, fmt.Errorf("unsupported COSE key type %d", head.Kty)
+		err = fmt.Errorf("unsupported COSE key type %d", head.Kty)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	pub, err := jwk.ParsePublicKey(m)
@@ -123,4 +93,46 @@ func parseCOSECredentialKey(raw []byte) (*coseCredentialKey, error) {
 		return nil, fmt.Errorf("COSE key algorithm %d does not match its key (%s)", head.Alg, alg.Name)
 	}
 	return &coseCredentialKey{JWK: m, Key: pub, Alg: alg}, nil
+}
+
+// coseCurveKeyJWK reads an EC2 or OKP COSE_Key as a JWK.
+func coseCurveKeyJWK(raw []byte, kty int64) (map[string]interface{}, error) {
+	var k struct {
+		Crv int64  `cbor:"-1,keyasint"`
+		X   []byte `cbor:"-2,keyasint"`
+		Y   []byte `cbor:"-3,keyasint,omitempty"`
+	}
+	if err := webauthncbor.Unmarshal(raw, &k); err != nil {
+		return nil, fmt.Errorf("decode COSE key: %w", err)
+	}
+	curve, ok := coseCurves[k.Crv]
+	if !ok || curve.kty != kty {
+		return nil, fmt.Errorf("unsupported COSE curve %d for key type %d", k.Crv, kty)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	if kty == coseKtyOKP {
+		return map[string]interface{}{"kty": "OKP", "crv": curve.crv, "x": b64(k.X)}, nil
+	}
+	// A JWK coordinate has the curve's full width (RFC 7518 §6.2.1.2); a
+	// shorter one would give another thumbprint.
+	size := (jwk.CurveForName(curve.crv).Params().BitSize + 7) / 8
+	if len(k.X) != size || len(k.Y) != size {
+		return nil, fmt.Errorf("COSE key coordinates are not %d bytes for %s", size, curve.crv)
+	}
+	return map[string]interface{}{"kty": "EC", "crv": curve.crv, "x": b64(k.X), "y": b64(k.Y)}, nil
+}
+
+// coseAKPKeyJWK reads an AKP COSE_Key naming algorithm alg as a JWK.
+func coseAKPKeyJWK(raw []byte, alg int64) (map[string]interface{}, error) {
+	var k struct {
+		Pub []byte `cbor:"-1,keyasint"`
+	}
+	if err := webauthncbor.Unmarshal(raw, &k); err != nil {
+		return nil, fmt.Errorf("decode COSE key: %w", err)
+	}
+	a, ok := sigalg.ByCOSE(alg)
+	if !ok {
+		return nil, fmt.Errorf("unsupported AKP algorithm %d", alg)
+	}
+	return map[string]interface{}{"kty": "AKP", "alg": a.Name, "pub": base64.RawURLEncoding.EncodeToString(k.Pub)}, nil
 }

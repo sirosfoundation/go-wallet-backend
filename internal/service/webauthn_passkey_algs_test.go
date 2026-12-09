@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/passkeyalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 )
@@ -155,7 +156,7 @@ func (p *testPasskey) login(setup *testVirtualWebAuthnSetup, userHandle []byte) 
 // own tests).
 func passkeyFlowAlgs(t *testing.T) []string {
 	var names []string
-	for _, a := range passkeyAlgorithms {
+	for _, a := range passkeyalg.All() {
 		if _, ok := sigalg.ByName(a.Name); ok && a.Verifiable {
 			names = append(names, a.Name)
 		}

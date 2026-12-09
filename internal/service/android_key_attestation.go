@@ -437,6 +437,7 @@ func (v *AndroidKeyAttestationVerifier) Verify(ctx context.Context, in *Instance
 		Kind:                   domain.KeyEvidenceAndroidKey,
 		CertSerials:            certSerials,
 		TrustAnchorFingerprint: hex.EncodeToString(anchorFP[:]),
+		KeyAlgorithm:           alg.Name,
 		Home:                   home,
 		SecurityLevel:          level,
 		AppDigest:              appDigest,
@@ -656,6 +657,16 @@ func (v *AndroidKeyAttestationVerifier) storedRecordPolicy(rec *domain.KeyAttest
 	if _, ok := v.anchorFPs[rec.TrustAnchorFingerprint]; !ok {
 		return NoHomeUntrustedRoot
 	}
+	// The key's algorithm must still be accepted: narrowing key_algorithms
+	// withdraws what was stored under the wider list. A record from before
+	// the algorithm was recorded is for a P-256 key.
+	keyAlg := rec.KeyAlgorithm
+	if keyAlg == "" {
+		keyAlg = androidLegacyKeyAlgorithm
+	}
+	if alg, ok := sigalg.ByName(keyAlg); !ok || !v.keyAlgs.Has(alg) {
+		return NoHomeKeyAlgorithmNotAccepted
+	}
 	if rec.AppDigest == "" {
 		return NoHomeAppNotAllowed
 	}
@@ -709,6 +720,10 @@ var androidCurves = []struct {
 	{elliptic.P384(), androidCurveP384, "ES384", true},
 	{elliptic.P521(), androidCurveP521, "ES512", false},
 }
+
+// androidLegacyKeyAlgorithm is the algorithm of every key attested before
+// records carried one.
+const androidLegacyKeyAlgorithm = "ES256"
 
 // androidKeyAlgorithms resolves android_key_attestation.key_algorithms: the
 // listed algorithms, or ES256 and ES384 when none is listed. A listed

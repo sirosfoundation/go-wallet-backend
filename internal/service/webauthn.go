@@ -26,6 +26,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/audit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/passkeyalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/taggedbinary"
 )
 
@@ -124,7 +125,7 @@ func NewWebAuthnService(store storage.Store, cfg *config.Config, logger *zap.Log
 
 // NewWebAuthnServiceWithValidator creates a new WebAuthnService with an AAGUID validator
 func NewWebAuthnServiceWithValidator(store storage.Store, cfg *config.Config, logger *zap.Logger, validator *AAGUIDValidator) (*WebAuthnService, error) {
-	if _, err := resolvePasskeyAlgorithms(cfg.Server.PasskeyAlgorithms); err != nil {
+	if _, err := passkeyalg.Resolve(cfg.Server.PasskeyAlgorithms); err != nil {
 		return nil, fmt.Errorf("server.passkey_algorithms: %w", err)
 	}
 	wconfig := &webauthn.Config{

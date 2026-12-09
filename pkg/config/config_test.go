@@ -3728,9 +3728,13 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 	if err := c.validateSignatureAlgorithms(); err != nil {
 		t.Errorf("passkey list with RS256: %v", err)
 	}
-	c.Server.PasskeyAlgorithms = []string{"RS256", "RS256"}
-	if err := c.validateSignatureAlgorithms(); err == nil {
-		t.Error("RS256 listed twice was accepted")
+	// A list that leaves nothing the WebAuthn library verifies is refused
+	// here, before a server starts without passkeys.
+	for _, bad := range [][]string{{"RS256", "RS256"}, {"Ed448"}, {"BP384R1", "BP512R1"}} {
+		c.Server.PasskeyAlgorithms = bad
+		if err := c.validateSignatureAlgorithms(); err == nil || !strings.Contains(err.Error(), "server.passkey_algorithms") {
+			t.Errorf("passkey list %v: err = %v", bad, err)
+		}
 	}
 	c = &Config{}
 	c.Trust.JWTAlgorithms = []string{"RS256"}

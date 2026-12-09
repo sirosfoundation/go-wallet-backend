@@ -602,6 +602,7 @@ quietly issuing with the home `unknown`. The refusal is
 | `bootloader_unlocked` | the bootloader is not locked (or not reported) |
 | `patch_level_too_old` | OS patch level older than `min_patch_level` |
 | `patch_level_missing` | `min_patch_level` is set and no patch level was attested |
+| `key_algorithm_not_accepted` | stored records only: the key's algorithm has been removed from `key_algorithms` |
 | `app_attest_key_not_eligible` | App Attest only: the key is not a verified production key (development environment or unverified chain), or no longer matches the configured App ID or environment. An assertion never rejects on this (App Attest has no `enforcement` switch): the WIA is issued with the home unknown, and a stored record is withdrawn |
 
 Evidence that is invalid stays `KEY_ATTESTATION_INVALID`, and an unavailable

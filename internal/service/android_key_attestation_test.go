@@ -388,6 +388,57 @@ func TestAndroidKey_KeyAlgorithms(t *testing.T) {
 	}
 }
 
+// A stored record is re-checked against the current key_algorithms: narrowing
+// the list withdraws evidence stored under the wider one. A record from
+// before the algorithm was recorded counts as ES256.
+func TestAndroidKey_RecheckAppliesKeyAlgorithms(t *testing.T) {
+	h := newAKHarness(t, nil)
+	h.pop = genKeyOn(t, elliptic.P384())
+	kd := h.goodKD()
+	kd.Curve = intp(androidCurveP384)
+	rec := h.ok(h.chain(kd, leafOpts{}))
+	if rec.KeyAlgorithm != "ES384" {
+		t.Fatalf("recorded key algorithm = %q", rec.KeyAlgorithm)
+	}
+	verifier := func(list ...string) *AndroidKeyAttestationVerifier {
+		v, err := NewAndroidKeyAttestationVerifier(config.AndroidKeyAttestationConfig{
+			TrustAnchorsPEM: h.fx.rootPEM(), AllowedAppDigests: []string{testAppDigestHex()}, KeyAlgorithms: list,
+		}, zap.NewNop(), &fakeStatusFetcher{body: emptyStatusList, maxAge: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	legacy := *rec
+	legacy.KeyAlgorithm = ""
+	unknown := *rec
+	unknown.KeyAlgorithm = "nope"
+	for _, tc := range []struct {
+		name string
+		rec  *domain.KeyAttestationRecord
+		list []string
+		good bool
+	}{
+		{"P-384 record, default list", rec, nil, true},
+		{"P-384 record, ES384 listed", rec, []string{"ES384"}, true},
+		{"P-384 record, list narrowed to ES256", rec, []string{"ES256"}, false},
+		{"legacy record, ES256 listed", &legacy, []string{"ES256"}, true},
+		{"legacy record, list without ES256", &legacy, []string{"ES384"}, false},
+		{"unknown algorithm", &unknown, nil, false},
+	} {
+		res, err := verifier(tc.list...).Recheck(context.Background(), tc.rec, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if tc.good && res.Verdict != RecheckGood {
+			t.Errorf("%s: verdict %v (%s)", tc.name, res.Verdict, res.Reason)
+		}
+		if !tc.good && (res.Verdict != RecheckNotQualifying || res.Reason != NoHomeKeyAlgorithmNotAccepted) {
+			t.Errorf("%s: verdict %v (%s)", tc.name, res.Verdict, res.Reason)
+		}
+	}
+}
+
 func TestAndroidKey_AppAllowlist(t *testing.T) {
 	otherDigest := make([]byte, 32)
 	t.Run("digest not allowed", func(t *testing.T) {
