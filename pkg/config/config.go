@@ -1471,7 +1471,9 @@ type WalletProviderConfig struct {
 	// so a Brainpool provider key becomes loadable when that loader reads
 	// Brainpool curves; verification of Brainpool signatures is available
 	// today. This list covers the provider's key only: instance keys and
-	// attested keys have their own lists.
+	// attested keys have their own lists. The authorization server signs with
+	// ES256, ES384 or EdDSA: with a provider key of another algorithm, give
+	// it its own key in as.signing_key_path.
 	SigningAlgorithms []string `yaml:"signing_algorithms" envconfig:"SIGNING_ALGORITHMS"`
 
 	// WIA (Wallet Instance Attestation) configuration
