@@ -63,7 +63,7 @@ func setupWIATestHandlers(t *testing.T, wiaEnabled bool) (*Handlers, *gin.Engine
 			SerialNumber: big.NewInt(1),
 		}, &x509.Certificate{SerialNumber: big.NewInt(1)}, &privKey.PublicKey, privKey)
 		certB64 := base64.StdEncoding.EncodeToString(certDER)
-		jwtSigner, _ := signing.NewCryptoSignerES256(privKey)
+		jwtSigner, _ := signing.NewCryptoSigner(privKey)
 		services.WIA = service.NewWIAService(cfg, logger, jwtSigner, []string{certB64}, store.WalletInstances(), nil, nil)
 	}
 

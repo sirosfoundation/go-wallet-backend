@@ -1469,6 +1469,19 @@ type WalletProviderConfig struct {
 	// PKCS11 enables HSM-backed signing (takes precedence over file-based key)
 	PKCS11 *PKCS11SigningConfig `yaml:"pkcs11,omitempty" envconfig:"PKCS11"`
 
+	// SigningAlgorithms lists the signature algorithms the wallet provider's
+	// own key may sign with (WIAs, key attestations, status lists). The
+	// algorithm follows the key; a key whose algorithm is not listed is
+	// refused at startup. Names as for wallet_provider.wia.pop_algorithms.
+	// Empty means every algorithm with an IANA-registered JWS name. The
+	// Brainpool algorithms are verified only and are refused in this list.
+	// The PKCS#11 key loader (wallet_provider.pkcs11) reads P-256, P-384 and
+	// P-521 keys. This list covers the provider's key only: instance keys and
+	// attested keys have their own lists. The authorization server signs with
+	// ES256, ES384 or EdDSA: with a provider key of another algorithm, give
+	// it its own key in as.signing_key_path.
+	SigningAlgorithms []string `yaml:"signing_algorithms" envconfig:"SIGNING_ALGORITHMS"`
+
 	// WIA (Wallet Instance Attestation) configuration
 	WIA WIAConfig `yaml:"wia" envconfig:"WIA"`
 
@@ -3369,6 +3382,7 @@ func (c *Config) signatureAlgorithmLists() map[string][]string {
 		"trust.jwt_algorithms":                                               c.Trust.JWTAlgorithms,
 		"wallet_provider.attestation.fido2_attestation.key_algorithms":       c.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms,
 		"wallet_provider.attestation.android_key_attestation.key_algorithms": c.WalletProvider.Attestation.AndroidKeyAttestation.KeyAlgorithms,
+		"wallet_provider.signing_algorithms":                                 c.WalletProvider.SigningAlgorithms,
 	}
 }
 
@@ -3384,6 +3398,13 @@ func (c *Config) validateSignatureAlgorithms() error {
 	// something the WebAuthn library verifies.
 	if _, err := passkeyalg.Resolve(c.Server.PasskeyAlgorithms); err != nil {
 		return fmt.Errorf("server.passkey_algorithms: %w", err)
+	}
+	// The provider's key signs; an algorithm that is verified only has no
+	// place in its list.
+	for _, name := range c.WalletProvider.SigningAlgorithms {
+		if a, ok := sigalg.ByName(name); ok && !a.Signs {
+			return fmt.Errorf("wallet_provider.signing_algorithms: %s is verified only", name)
+		}
 	}
 	return nil
 }

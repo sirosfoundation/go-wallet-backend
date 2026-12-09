@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -152,6 +153,13 @@ func parsePrivateKey(block *pem.Block) (crypto.Signer, error) {
 	}
 }
 
+// ErrUnsupportedSigningKey says which keys the authorization server signs
+// with. The wallet provider's key may use more algorithms
+// (wallet_provider.signing_algorithms); when it does, the authorization server
+// needs a key of its own instead of inheriting that one.
+var ErrUnsupportedSigningKey = errors.New("the authorization server signs with a P-256, P-384 or Ed25519 key (ES256, ES384, EdDSA); " +
+	"set as.signing_key_path to such a key when the wallet provider key uses another algorithm")
+
 // newSigningKey creates a SigningKey from a crypto.Signer, detecting the
 // algorithm from its public key. The kid is the RFC 7638 thumbprint.
 func newSigningKey(signer crypto.Signer) (*SigningKey, error) {
@@ -172,7 +180,7 @@ func newSigningKey(signer crypto.Signer) (*SigningKey, error) {
 		case elliptic.P384():
 			alg = jose.ES384
 		default:
-			return nil, fmt.Errorf("unsupported ECDSA curve: %v", k.Curve.Params().Name)
+			return nil, fmt.Errorf("unsupported ECDSA curve %v: %w", k.Curve.Params().Name, ErrUnsupportedSigningKey)
 		}
 	case ed25519.PublicKey:
 		if len(k) != ed25519.PublicKeySize {
@@ -180,7 +188,7 @@ func newSigningKey(signer crypto.Signer) (*SigningKey, error) {
 		}
 		alg = jose.EdDSA
 	default:
-		return nil, fmt.Errorf("unsupported key type %T", pub)
+		return nil, fmt.Errorf("unsupported key type %T: %w", pub, ErrUnsupportedSigningKey)
 	}
 
 	jwk := jose.JSONWebKey{Key: pub}

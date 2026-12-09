@@ -3704,6 +3704,7 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 	}
 	for key, set := range map[string]func(*Config, []string){
 		"wallet_provider.wia.pop_algorithms": func(c *Config, v []string) { c.WalletProvider.WIA.PopAlgorithms = v },
+		"wallet_provider.signing_algorithms": func(c *Config, v []string) { c.WalletProvider.SigningAlgorithms = v },
 		"trust.jwt_algorithms":               func(c *Config, v []string) { c.Trust.JWTAlgorithms = v },
 		"wallet_provider.attestation.fido2_attestation.key_algorithms": func(c *Config, v []string) {
 			c.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms = v
@@ -3741,8 +3742,18 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 	if err := c.validateSignatureAlgorithms(); err == nil {
 		t.Error("RS256 was accepted outside server.passkey_algorithms")
 	}
+	// Brainpool is verified only: accepted in the verification lists (above),
+	// refused in the provider's signing list.
+	for _, name := range []string{"BP384R1", "BP512R1"} {
+		c := &Config{}
+		c.WalletProvider.SigningAlgorithms = []string{"ES256", name}
+		err := c.validateSignatureAlgorithms()
+		if err == nil || !strings.Contains(err.Error(), "wallet_provider.signing_algorithms") || !strings.Contains(err.Error(), "verified only") {
+			t.Errorf("signing_algorithms with %s: err = %v", name, err)
+		}
+	}
 	// Every list is covered by validation.
-	if got := len((&Config{}).signatureAlgorithmLists()); got != 4 {
+	if got := len((&Config{}).signatureAlgorithmLists()); got != 5 {
 		t.Errorf("signatureAlgorithmLists has %d entries", got)
 	}
 }

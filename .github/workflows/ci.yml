@@ -128,3 +128,14 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: go vet -tags pkcs11 ./...
+
+      # Sign with keys held in a PKCS#11 token (SoftHSM): the path of a
+      # hardware-held wallet provider key.
+      - name: Install SoftHSM
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends softhsm2 opensc
+
+      - name: Test signing with a PKCS#11 token
+        env:
+          CGO_ENABLED: "1"
+          REQUIRE_SOFTHSM: "1"
+        run: go test -tags pkcs11 ./pkg/signing/...

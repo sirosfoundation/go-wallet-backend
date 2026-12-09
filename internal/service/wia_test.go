@@ -60,7 +60,7 @@ func newTestWIAService(t *testing.T) (*WIAService, *ecdsa.PrivateKey) {
 	}
 
 	logger := zap.NewNop()
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func newTestWIAServiceWithInstances(t *testing.T) (*WIAService, storage.WalletIn
 	}
 
 	logger := zap.NewNop()
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,9 +308,9 @@ func TestWIAService_GenerateWIA_IETFMode_WithoutCertificate(t *testing.T) {
 	svc.cfg.WalletProvider.WIA.Issuer = "https://wallet-provider.example"
 	svc.certChain = nil
 
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
-		t.Fatalf("NewCryptoSignerES256: %v", err)
+		t.Fatalf("NewCryptoSigner: %v", err)
 	}
 	svc.jwtSigner = jwtSigner
 
