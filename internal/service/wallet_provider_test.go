@@ -46,7 +46,7 @@ func newTestWalletProviderService(t *testing.T) *WalletProviderService {
 		KAExpirySeconds: 15,
 	}
 
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
 		t.Fatal(err)
 	}

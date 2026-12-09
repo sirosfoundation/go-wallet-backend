@@ -42,7 +42,7 @@ type WalletProviderService struct {
 	cfg             *config.Config
 	logger          *zap.Logger
 	signer          crypto.Signer
-	jwtSigner       *signing.CryptoSignerES256
+	jwtSigner       *signing.CryptoSigner
 	certChain       []string
 	instances       storage.WalletInstanceStore
 	keyAttestations storage.KeyAttestationStore
@@ -103,7 +103,7 @@ func NewWalletProviderService(cfg *config.Config, logger *zap.Logger, instances 
 		} else {
 			svc.signer = km.Signer
 			svc.certChain = km.CertChain
-			jwtSigner, err := signing.NewCryptoSignerES256(km.Signer)
+			jwtSigner, err := signing.NewCryptoSigner(km.Signer)
 			if err != nil {
 				svc.logger.Warn("Failed to create JWT signer from PKCS#11 key", zap.Error(err))
 				// Close the underlying signer to release PKCS#11 session
@@ -161,12 +161,12 @@ func (s *WalletProviderService) loadKeys() error {
 			return errors.New("not an ECDSA private key")
 		}
 	}
-	s.signer = key
 
-	jwtSigner, err := signing.NewCryptoSignerES256(key)
+	jwtSigner, err := signing.NewCryptoSigner(key)
 	if err != nil {
 		return err
 	}
+	s.signer = key
 	s.jwtSigner = jwtSigner
 
 	// CertificatePath is optional: a signing key alone is enough for
@@ -406,7 +406,7 @@ func (s *WalletProviderService) GenerateKeyAttestation(ctx context.Context, jwks
 		claims["key_storage_status"] = kss
 	}
 
-	// Create the token with ES256 and x5c header.
+	// Create the token with the signing key's algorithm and x5c header.
 	//
 	// OpenID4VCI 1.0 registers "application/key-attestation+jwt" as the media
 	// type of a Key Attestation JWT (Appendix G.6.2). The JOSE "typ" header
@@ -421,7 +421,7 @@ func (s *WalletProviderService) GenerateKeyAttestation(ctx context.Context, jwks
 	// type using the "attestation" proof type. Other implementations in this
 	// ecosystem - siros-sdk-kotlin's keystore, multipaz - already emit the
 	// hyphenated form, so this was the outlier.
-	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	token := s.jwtSigner.NewToken(claims)
 	token.Header["typ"] = "key-attestation+jwt"
 	token.Header["x5c"] = s.certChain
 

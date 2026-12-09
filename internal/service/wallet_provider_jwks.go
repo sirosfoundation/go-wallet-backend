@@ -35,14 +35,15 @@ func RegisterWalletProviderJWKSRoute(router gin.IRoutes, wp *WalletProviderServi
 		return
 	}
 	pub := wp.PublicKey()
-	if pub == nil {
+	if pub == nil || wp.jwtSigner == nil {
 		return
 	}
+	alg := wp.jwtSigner.Alg()
 	router.GET("/.well-known/jwks.json", func(c *gin.Context) {
 		jwk := jose.JSONWebKey{
 			Key:       pub,
 			KeyID:     "wallet-provider",
-			Algorithm: string(jose.ES256),
+			Algorithm: alg,
 			Use:       "sig",
 		}
 		c.Header("Cache-Control", "public, max-age=300")
