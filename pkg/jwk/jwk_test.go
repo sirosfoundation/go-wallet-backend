@@ -394,3 +394,57 @@ func mustDecode(t *testing.T, s string) []byte {
 	}
 	return b
 }
+
+// An EC coordinate with its leading zero byte dropped is the same point, and
+// the coordinate helper pads it back, but as a JWK it is a second spelling
+// with a second thumbprint: the JWK parser refuses it, on every curve.
+func TestParseECPublicKey_ShortCoordinate(t *testing.T) {
+	for _, name := range []string{"ES256", "ES384", "ES512", "BP384R1", "BP512R1"} {
+		t.Run(name, func(t *testing.T) {
+			for i := 0; i < 100000; i++ {
+				pub := sigalgtest.GenerateKey(t, name).Public().(*ecdsa.PublicKey)
+				m, err := FromPublicKey(pub)
+				if err != nil {
+					t.Fatal(err)
+				}
+				member := ""
+				for _, c := range []string{"x", "y"} {
+					if mustDecode(t, m[c].(string))[0] == 0 {
+						member = c
+					}
+				}
+				if member == "" {
+					continue
+				}
+				full := mustDecode(t, m[member].(string))
+				x, y := mustDecode(t, m["x"].(string)), mustDecode(t, m["y"].(string))
+				if member == "x" {
+					x = x[1:]
+				} else {
+					y = y[1:]
+				}
+				// The fixture is the same key: the lower-level helper builds it.
+				same, err := BuildECPublicKeyFromCoordinates(pub.Curve, x, y)
+				if err != nil || !same.Equal(pub) {
+					t.Fatalf("short %s does not give the same key: %v", member, err)
+				}
+				short := map[string]interface{}{"kty": "EC", "crv": m["crv"],
+					"x": base64.RawURLEncoding.EncodeToString(x), "y": base64.RawURLEncoding.EncodeToString(y)}
+				if _, err := ParsePublicKey(short); err == nil {
+					t.Fatalf("a %d-byte %s was accepted where %d are required", len(full)-1, member, len(full))
+				}
+				if _, err := ParsePublicKey(m); err != nil {
+					t.Fatalf("the full-width key: %v", err)
+				}
+				// A published key is taken with the short coordinate, as the
+				// same key.
+				published, err := ParsePublishedPublicKey(short)
+				if err != nil || !pub.Equal(published) {
+					t.Fatalf("ParsePublishedPublicKey: %v", err)
+				}
+				return
+			}
+			t.Fatal("no key with a leading zero coordinate byte")
+		})
+	}
+}

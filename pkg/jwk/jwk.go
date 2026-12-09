@@ -96,10 +96,23 @@ func Thumbprint(jwk map[string]interface{}) (string, error) {
 // AKP. Which of them a given use accepts is that use's decision (see package
 // sigalg); parsing accepts every key this package can represent.
 func ParsePublicKey(jwk map[string]interface{}) (crypto.PublicKey, error) {
+	return parsePublicKey(jwk, true)
+}
+
+// ParsePublishedPublicKey is ParsePublicKey for a key another party
+// publishes (an issuer's or verifier's JWKS), where the key is looked up and
+// its thumbprint is not an identity. It also takes an EC coordinate whose
+// leading zero byte the producer left out, which some producers do. A key
+// that identifies its holder goes through ParsePublicKey.
+func ParsePublishedPublicKey(jwk map[string]interface{}) (crypto.PublicKey, error) {
+	return parsePublicKey(jwk, false)
+}
+
+func parsePublicKey(jwk map[string]interface{}, fullWidth bool) (crypto.PublicKey, error) {
 	kty, _ := jwk["kty"].(string)
 	switch kty {
 	case "EC":
-		return ParseECPublicKey(jwk)
+		return parseEC(jwk, fullWidth)
 	case "OKP":
 		return parseOKP(jwk)
 	case "AKP":
@@ -222,8 +235,13 @@ func ecCoordinates(k *ecdsa.PublicKey) (x, y []byte, err error) {
 }
 
 // ParseECPublicKey parses an EC public key from a JWK map. The curves
-// accepted are those CurveForName knows.
+// accepted are those CurveForName knows, and the coordinates must be the
+// curve's full width.
 func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
+	return parseEC(jwk, true)
+}
+
+func parseEC(jwk map[string]interface{}, fullWidth bool) (*ecdsa.PublicKey, error) {
 	kty, _ := jwk["kty"].(string)
 	if kty != "EC" {
 		return nil, fmt.Errorf("unsupported key type: %s", kty)
@@ -249,6 +267,15 @@ func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
 	yBytes, err := b64Strict.DecodeString(yB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode y: %w", err)
+	}
+
+	// A JWK coordinate is the full width of the curve (RFC 7518 §6.2.1.2).
+	// One with a leading zero byte dropped is the same point under another
+	// spelling, and so under another thumbprint: it is refused here unless
+	// the caller asked for a published key (ParsePublishedPublicKey).
+	size := (curve.Params().BitSize + 7) / 8
+	if fullWidth && (len(xBytes) != size || len(yBytes) != size) {
+		return nil, fmt.Errorf("EC JWK coordinates must be %d bytes for %s", size, crv)
 	}
 
 	pubKey, err := BuildECPublicKeyFromCoordinates(curve, xBytes, yBytes)
