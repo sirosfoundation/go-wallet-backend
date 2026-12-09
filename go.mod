@@ -4,8 +4,10 @@ go 1.27.4
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
+	github.com/cloudflare/circl v1.6.5
 	github.com/descope/virtualwebauthn v1.0.3
 	github.com/fxamacker/cbor/v2 v2.10.0
+	github.com/gematik/zero-lab/go/brainpool v1.4.1
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/gin-contrib/cors v1.7.11
 	github.com/gin-gonic/gin v1.12.0

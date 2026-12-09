@@ -11,6 +11,8 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/audit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
 )
 
 // Services aggregates all application services
@@ -53,23 +55,42 @@ func registerAppAttestAssertionVerifier(cfg *config.Config, store storage.Store,
 	keyChecker.register(v)
 }
 
+// applyTrustJWTAlgorithms installs trust.jwt_algorithms as the list pkg/trust
+// verifies JWTs against. Config.Validate has checked the list; an unusable one
+// accepts nothing.
+func applyTrustJWTAlgorithms(cfg *config.Config, logger *zap.Logger) {
+	trustAlgs, err := sigalg.SetOrDefault(cfg.Trust.JWTAlgorithms)
+	if err != nil {
+		logger.Error("trust.jwt_algorithms is invalid; no JWT signature will be accepted", zap.Error(err))
+	}
+	trust.SetJWTAlgorithms(trustAlgs)
+}
+
+// newWebAuthnServiceForServer builds the WebAuthn service with its audit
+// emitter, or returns nil when it cannot be built.
+func newWebAuthnServiceForServer(store storage.Store, cfg *config.Config, logger *zap.Logger, validator *AAGUIDValidator) *WebAuthnService {
+	webauthnSvc, err := NewWebAuthnServiceWithValidator(store, cfg, logger, validator)
+	if err != nil {
+		logger.Warn("Failed to create WebAuthn service", zap.Error(err))
+		// Continue without WebAuthn - it will be nil
+		return nil
+	}
+	// Use the shared SET audit emitter constructor so security events
+	// (e.g. clone-authenticator warnings) are audited whenever cfg.Audit
+	// is enabled, consistent with WIA/admin-API auditing.
+	webauthnSvc.SetAuditEmitter(audit.NewFromConfig(cfg, logger))
+	webauthnSvc.SetAuditIdentityConfig(cfg.Audit)
+	return webauthnSvc
+}
+
 // NewServices creates a new Services instance
 func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *Services {
 	// Create AAGUID validator first since WebAuthn service needs it
 	aaguidValidator := NewAAGUIDValidator(cfg.Security.AAGUIDBlacklist, logger)
 
-	webauthnSvc, err := NewWebAuthnServiceWithValidator(store, cfg, logger, aaguidValidator)
-	if err != nil {
-		logger.Warn("Failed to create WebAuthn service", zap.Error(err))
-		// Continue without WebAuthn - it will be nil
-	}
-	if webauthnSvc != nil {
-		// Use the shared SET audit emitter constructor so security events
-		// (e.g. clone-authenticator warnings) are audited whenever cfg.Audit
-		// is enabled, consistent with WIA/admin-API auditing.
-		webauthnSvc.SetAuditEmitter(audit.NewFromConfig(cfg, logger))
-		webauthnSvc.SetAuditIdentityConfig(cfg.Audit)
-	}
+	webauthnSvc := newWebAuthnServiceForServer(store, cfg, logger, aaguidValidator)
+
+	applyTrustJWTAlgorithms(cfg, logger)
 
 	wpSvc := NewWalletProviderService(cfg, logger, store.WalletInstances(), store.KeyAttestations())
 	fido2Svc := NewFIDO2AttestationService(cfg, store.WalletInstances(), store.KeyAttestations(), engine.NewTrustService(cfg, logger), logger)

@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 func newTestResolver(t *testing.T) *Resolver {
@@ -1698,4 +1700,69 @@ func TestValidateClaims_NonStringAndMixedIdentity(t *testing.T) {
 	if err := validateSignedMetadataIdentity(map[string]interface{}{"credential_issuer": []string{id}}, id); err == nil {
 		t.Error("non-string credential_issuer must be refused")
 	}
+}
+
+// Config.Algorithms governs signed metadata on both verification paths: the
+// signed_metadata field verified against the issuer's JWKS, and the
+// application/jwt response verified against its x5c leaf.
+func TestResolve_SignedMetadata_AlgorithmList(t *testing.T) {
+	set := func(names ...string) *sigalg.Set { s := sigalg.MustSet(names...); return &s }
+	cases := []struct {
+		name string
+		algs *sigalg.Set
+		ok   bool
+	}{
+		{"default", nil, true},
+		{"ES256 listed", set("ES256"), true},
+		{"ES256 not listed", set("ES384", "Ed25519"), false},
+		{"empty list", &sigalg.Set{}, false},
+	}
+
+	t.Run("signed_metadata with JWKS", func(t *testing.T) {
+		priv, pub := newTestKey(t)
+		outer := map[string]interface{}{
+			"credential_issuer": "https://issuer.example.com",
+			"jwks":              inlineJWKS(t, pub),
+			"signed_metadata":   signClaims(t, priv, map[string]interface{}{"credential_issuer": "https://issuer.example.com"}),
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(outer) //nolint:errcheck
+		}))
+		defer server.Close()
+		for _, tc := range cases {
+			resolver, err := New(Config{HTTPClient: fixtureClient(server), AllowHTTP: true, MetadataType: MetadataTypeAny, Algorithms: tc.algs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = resolver.Resolve(context.Background(), signedFixtureID)
+			if (err == nil) != tc.ok {
+				t.Errorf("%s: err = %v", tc.name, err)
+			}
+		}
+	})
+
+	t.Run("application/jwt with x5c", func(t *testing.T) {
+		priv, _ := newTestKey(t)
+		cert := newTestCert(t, priv)
+		var token string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/jwt")
+			w.Write([]byte(token)) //nolint:errcheck
+		}))
+		defer server.Close()
+		token = signClaimsWithX5C(t, priv, []*x509.Certificate{cert}, "openidvci-issuer-metadata+jwt", map[string]interface{}{
+			"credential_issuer": server.URL, "sub": server.URL, "iat": time.Now().Unix(),
+		})
+		for _, tc := range cases {
+			resolver, err := New(Config{HTTPClient: testHTTPClient(), AllowHTTP: true, CacheDisabled: true, Algorithms: tc.algs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = resolver.Resolve(context.Background(), server.URL)
+			if (err == nil) != tc.ok {
+				t.Errorf("%s: err = %v", tc.name, err)
+			}
+		}
+	})
 }

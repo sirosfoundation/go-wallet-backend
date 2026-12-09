@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/issuermetadata"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 // Config represents the application configuration
@@ -1803,6 +1804,14 @@ type WIAConfig struct {
 	// so "etsi" mode (no iss) remains unambiguous and "ietf" mode can offer
 	// both trust-resolution paths to that consumer.
 	Mode string `yaml:"mode" envconfig:"MODE"`
+	// PopAlgorithms lists the signature algorithms a wallet instance key may
+	// prove possession with (the WIA-PoP). Names: ES256, ES384, ES512,
+	// Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87, and the Brainpool
+	// algorithms BP384R1 and BP512R1. Empty means every algorithm with an
+	// IANA-registered JWS name, which leaves Brainpool out; list it to opt in.
+	// This list covers the instance key only: the wallet provider's own
+	// signing key and attested keys have their own lists.
+	PopAlgorithms []string `yaml:"pop_algorithms" envconfig:"POP_ALGORITHMS"`
 	// WalletProviderURI is the expected `aud` in WIA-PoP JWTs (wallet provider identifier)
 	WalletProviderURI string `yaml:"wallet_provider_uri" envconfig:"WALLET_PROVIDER_URI"`
 	// WalletName is the wallet_name claim in WIA JWT. REQUIRED by EC TS03
@@ -1893,6 +1902,15 @@ type TrustConfig struct {
 	// CACertPath is the path to a PEM-encoded CA certificate used to verify the PDP's
 	// TLS certificate. Set this when the PDP is signed by an internal/private CA.
 	CACertPath string `yaml:"ca_cert_path" envconfig:"CA_CERT_PATH"`
+
+	// JWTAlgorithms lists the signature algorithms accepted on the JWTs
+	// verified before a trust decision: signed issuer metadata, request
+	// objects and status list tokens. Names as for
+	// wallet_provider.wia.pop_algorithms. Empty means every algorithm with an
+	// IANA-registered JWS name, which leaves Brainpool out. RSA keys are not
+	// governed by this list. Signed issuer metadata is parsed by go-jose, so
+	// of this list the ECDSA algorithms and Ed25519 apply to it.
+	JWTAlgorithms []string `yaml:"jwt_algorithms" envconfig:"JWT_ALGORITHMS"`
 
 	// CacheDisabled turns the engine's in-memory verifier trust cache off, so
 	// every flow asks the PDP again.
@@ -2796,6 +2814,9 @@ func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port: %d", c.Server.Port)
 	}
+	if err := c.validateSignatureAlgorithms(); err != nil {
+		return err
+	}
 	if err := c.Server.validateTrustedProxies(); err != nil {
 		return err
 	}
@@ -3317,4 +3338,25 @@ func cloneDefaultTransport() *http.Transport {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+}
+
+// signatureAlgorithmLists returns every per-use list of signature algorithms
+// in the configuration, by its key. Each use of keys has its own list, so that
+// they are configured independently of one another.
+func (c *Config) signatureAlgorithmLists() map[string][]string {
+	return map[string][]string{
+		"wallet_provider.wia.pop_algorithms": c.WalletProvider.WIA.PopAlgorithms,
+		"trust.jwt_algorithms":               c.Trust.JWTAlgorithms,
+	}
+}
+
+// validateSignatureAlgorithms refuses a list that names an algorithm the
+// backend does not know, or names one twice.
+func (c *Config) validateSignatureAlgorithms() error {
+	for key, names := range c.signatureAlgorithmLists() {
+		if _, err := sigalg.NewSet(names...); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return nil
 }
