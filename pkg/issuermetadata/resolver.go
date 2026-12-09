@@ -27,6 +27,8 @@ package issuermetadata
 
 import (
 	"context"
+	"crypto"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -46,6 +48,7 @@ import (
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 // supportedSignatureAlgorithms is the set of JWS algorithms accepted for
@@ -98,6 +101,13 @@ type Config struct {
 	// signed metadata is trusted as a credential issuer. If nil, only
 	// cryptographic signature verification is performed (no trust decision).
 	TrustEvaluator TrustEvaluator
+
+	// Algorithms is the list of signature algorithms accepted on signed
+	// metadata (trust.jwt_algorithms). Nil means sigalg.DefaultSet. The
+	// header's alg must be the signing key's own algorithm. RSA keys are
+	// outside the list. Signed metadata is parsed by go-jose, so of the list
+	// the ECDSA algorithms and Ed25519 apply here.
+	Algorithms *sigalg.Set
 
 	// MetadataType selects which representation of the issuer metadata the
 	// resolver asks for and accepts (OpenID4VCI §12.2.2). Empty means
@@ -703,6 +713,9 @@ func (r *Resolver) validateSignedMetadata(ctx context.Context, issuerURL string,
 	var verifiedKey *jose.JSONWebKey
 	for i := range candidates {
 		pubKey := candidates[i].Public()
+		if r.algorithmAccepted(jws, pubKey.Key) != nil {
+			continue
+		}
 		if payload, err = jws.Verify(pubKey.Key); err == nil {
 			verifiedKey = &pubKey
 			break
@@ -726,6 +739,31 @@ func (r *Resolver) validateSignedMetadata(ctx context.Context, issuerURL string,
 	return claims, nil
 }
 
+// algorithmAccepted applies Config.Algorithms to a signature about to be
+// verified with key: the header's alg must be the key's own algorithm and on
+// the list. RSA keys are outside the list, as in pkg/trust.
+func (r *Resolver) algorithmAccepted(jws *jose.JSONWebSignature, key crypto.PublicKey) error {
+	if _, isRSA := key.(*rsa.PublicKey); isRSA {
+		return nil
+	}
+	if len(jws.Signatures) == 0 {
+		return errors.New("no signatures")
+	}
+	allowed := sigalg.DefaultSet()
+	if r.cfg.Algorithms != nil {
+		allowed = *r.cfg.Algorithms
+	}
+	alg := jws.Signatures[0].Protected.Algorithm
+	a, err := sigalg.ForJWS(alg, key)
+	if err != nil {
+		return fmt.Errorf("signature algorithm: %w", err)
+	}
+	if !allowed.Has(a) {
+		return fmt.Errorf("signature algorithm %s is not accepted", a.Name)
+	}
+	return nil
+}
+
 // verifyJWSFromHeader resolves the signing key from the JWS JOSE header
 // (x5c or embedded key) and verifies the signature.
 // Returns the verified payload claims.
@@ -736,6 +774,9 @@ func (r *Resolver) verifyJWSFromHeader(ctx context.Context, issuerURL string, jw
 	certs, x5cErr := r.extractX5CCerts(jws)
 	if x5cErr == nil && len(certs) > 0 {
 		leaf := certs[0]
+		if err := r.algorithmAccepted(jws, leaf.PublicKey); err != nil {
+			return nil, err
+		}
 		payload, err := jws.Verify(leaf.PublicKey)
 		if err != nil {
 			return nil, fmt.Errorf("JWT signature verification failed with x5c leaf: %w", err)

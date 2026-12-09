@@ -1927,7 +1927,8 @@ type TrustConfig struct {
 	// objects and status list tokens. Names as for
 	// wallet_provider.wia.pop_algorithms. Empty means every algorithm with an
 	// IANA-registered JWS name, which leaves Brainpool out. RSA keys are not
-	// governed by this list.
+	// governed by this list. Signed issuer metadata is parsed by go-jose, so
+	// of this list the ECDSA algorithms and Ed25519 apply to it.
 	JWTAlgorithms []string `yaml:"jwt_algorithms" envconfig:"JWT_ALGORITHMS"`
 
 	// CacheDisabled turns the engine's in-memory verifier trust cache off, so
