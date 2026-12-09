@@ -328,7 +328,9 @@ func jwkToPublicKey(jwk map[string]any) (crypto.PublicKey, error) {
 	if kty, _ := jwk["kty"].(string); kty == "RSA" {
 		return rsaJWKToPublicKey(jwk)
 	}
-	return jwkutil.ParsePublicKey(jwk)
+	// A published key: looked up, never an identity, so an EC coordinate
+	// without its leading zero byte is taken as the producer meant it.
+	return jwkutil.ParsePublishedPublicKey(jwk)
 }
 
 func rsaJWKToPublicKey(jwk map[string]any) (*rsa.PublicKey, error) {

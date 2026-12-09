@@ -1560,3 +1560,63 @@ func TestGenerateWIA_PopAlgMustBeTheKeysOwn(t *testing.T) {
 		}
 	}
 }
+
+// One instance key has one instance ID: a PoP that spells its key's JWK in
+// another way (a coordinate without its leading zero byte, a line break in a
+// member) is refused, so a suspended or revoked instance cannot come back
+// under a second thumbprint.
+func TestGenerateWIA_SecondSpellingOfTheKeyIsRefused(t *testing.T) {
+	svc, _ := newTestWIAService(t)
+	var key crypto.Signer
+	var jwkMap map[string]interface{}
+	var x []byte
+	for {
+		key = sigalgtest.GenerateKey(t, "ES256")
+		var err error
+		if jwkMap, err = jwkpkg.FromPublicKey(key.Public()); err != nil {
+			t.Fatal(err)
+		}
+		if x, err = base64.RawURLEncoding.DecodeString(jwkMap["x"].(string)); err != nil {
+			t.Fatal(err)
+		}
+		if x[0] == 0 {
+			break
+		}
+	}
+	request := func(headerJWK map[string]interface{}) error {
+		challenge, _, err := svc.CreateChallenge(context.Background(), domain.DefaultTenantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		payload, err := json.Marshal(map[string]interface{}{
+			"iss": "urn:wallet:instance:test-123", "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "nonce": challenge,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pop := sigalgtest.SignJWT(t, key, map[string]any{"typ": "oauth-client-attestation-pop+jwt", "jwk": headerJWK}, payload)
+		_, err = svc.GenerateWIA(context.Background(), domain.DefaultTenantID, nil, &WIARequest{Pop: pop, Challenge: challenge})
+		return err
+	}
+	if err := request(jwkMap); err != nil {
+		t.Fatalf("the key in its own spelling: %v", err)
+	}
+	respell := func(member, value string) map[string]interface{} {
+		out := map[string]interface{}{}
+		for k, v := range jwkMap {
+			out[k] = v
+		}
+		out[member] = value
+		return out
+	}
+	for name, alt := range map[string]map[string]interface{}{
+		"short x":         respell("x", base64.RawURLEncoding.EncodeToString(x[1:])),
+		"line break in x": respell("x", jwkMap["x"].(string)+"\n"),
+		"line break in y": respell("y", "\r\n"+jwkMap["y"].(string)),
+	} {
+		if err := request(alt); !errors.Is(err, ErrWIAPopInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
