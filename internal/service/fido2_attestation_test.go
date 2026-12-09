@@ -611,3 +611,27 @@ func TestFIDO2AttestationService_CredentialKeyAlgorithms(t *testing.T) {
 		})
 	}
 }
+
+// A credential key that names its algorithm by a fully specified COSE
+// identifier (ESP256, ESP384, ESP512, Ed25519) is accepted as the same key.
+func TestFIDO2AttestationService_FullySpecifiedCOSEAlgorithms(t *testing.T) {
+	for alg, name := range map[int64]string{-9: "ES256", -51: "ES384", -52: "ES512", -19: "Ed25519"} {
+		store := memory.NewStore()
+		if err := store.WalletInstances().Upsert(context.Background(), &domain.WalletInstance{ID: "test-instance"}); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewFIDO2AttestationService(testFIDO2AttestationConfig(true), store.WalletInstances(), store.KeyAttestations(),
+			newTestTrustService(t, &stubEvaluator{decision: true}), zap.NewNop())
+		pub := sigalgtest.GenerateKey(t, name).Public()
+		hash := make([]byte, 32)
+		obj, _ := buildTestAttestationObjectKey(t, uuid.New(), hash, 0x40, testCredKey{cose: testCOSEKey(t, pub, alg)})
+		rec, err := svc.VerifyEvidence(context.Background(), &FIDO2AttestationRequest{AttestationObject: obj, ClientDataHash: hash})
+		if err != nil {
+			t.Errorf("COSE alg %d (%s): %v", alg, name, err)
+			continue
+		}
+		if rec.KeyAlgorithm != name {
+			t.Errorf("COSE alg %d: recorded %q, want %s", alg, rec.KeyAlgorithm, name)
+		}
+	}
+}

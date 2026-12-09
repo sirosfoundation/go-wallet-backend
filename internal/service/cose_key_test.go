@@ -99,6 +99,9 @@ func TestParseCOSECredentialKey_Refusals(t *testing.T) {
 	key := func(name string) crypto.PublicKey { return sigalgtest.GenerateKey(t, name).Public() }
 	for name, raw := range map[string][]byte{
 		"P-384 under ES256":      testCOSEKey(t, key("ES384"), -7),
+		"P-384 under ESP256":     testCOSEKey(t, key("ES384"), -9),
+		"P-256 under ESP384":     testCOSEKey(t, key("ES256"), -51),
+		"Brainpool under ESP384": testCOSEKey(t, key("BP384R1"), -51),
 		"P-256 under ES384":      testCOSEKey(t, key("ES256"), -35),
 		"P-256 under ML-DSA-44":  testCOSEKey(t, key("ES256"), -48),
 		"Brainpool under ES384":  testCOSEKey(t, key("BP384R1"), -35),
@@ -129,6 +132,9 @@ func TestParseCOSECredentialKey_Refusals(t *testing.T) {
 		"Ed448 under EdDSA":   testCOSEKey(t, key("Ed448"), -8),
 		"Ed25519 under EdDSA": testCOSEKey(t, key("Ed25519"), -8),
 		"Ed25519 under -19":   testCOSEKey(t, key("Ed25519"), -19),
+		"P-256 under ESP256":  testCOSEKey(t, key("ES256"), -9),
+		"P-384 under ESP384":  testCOSEKey(t, key("ES384"), -51),
+		"P-521 under ESP512":  testCOSEKey(t, key("ES512"), -52),
 	} {
 		if _, err := parseCOSECredentialKey(raw); err != nil {
 			t.Errorf("%s: %v", name, err)

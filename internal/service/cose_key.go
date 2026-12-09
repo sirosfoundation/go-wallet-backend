@@ -34,9 +34,14 @@ var coseCurves = map[int64]struct {
 	259: {coseKtyEC2, "BP-512"},
 }
 
-// coseEd25519FullySpecified is the RFC 9864 identifier of Ed25519, accepted
-// next to the generic EdDSA identifier the table carries.
-const coseEd25519FullySpecified = -19
+// coseFullySpecified are the RFC 9864 identifiers that name one algorithm of
+// the table each, accepted next to the identifier the table carries.
+var coseFullySpecified = map[int64]string{
+	-9:  "ES256",   // ESP256
+	-51: "ES384",   // ESP384
+	-52: "ES512",   // ESP512
+	-19: "Ed25519", // Ed25519
+}
 
 // coseEdDSA is the generic EdDSA identifier.
 const coseEdDSA = -8
@@ -88,7 +93,7 @@ func parseCOSECredentialKey(raw []byte) (*coseCredentialKey, error) {
 	// which its curve then specifies, or its own fully-specified one.
 	named := head.Alg == alg.COSE ||
 		(head.Kty == coseKtyOKP && head.Alg == coseEdDSA) ||
-		(alg.Name == "Ed25519" && head.Alg == coseEd25519FullySpecified)
+		coseFullySpecified[head.Alg] == alg.Name
 	if !named {
 		return nil, fmt.Errorf("COSE key algorithm %d does not match its key (%s)", head.Alg, alg.Name)
 	}
