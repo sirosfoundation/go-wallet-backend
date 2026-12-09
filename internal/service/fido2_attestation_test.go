@@ -25,6 +25,8 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
 )
 
@@ -176,6 +178,9 @@ type testCredKey struct {
 	coseCurve int64
 	// coordSize overrides the encoded coordinate width (default: the curve's).
 	coordSize int
+	// cose, when set, is the encoded credential key; the fields above are
+	// then unused and the returned key is nil.
+	cose []byte
 }
 
 // buildTestAttestationObjectKey is buildTestAttestationObjectFlags with an
@@ -187,6 +192,9 @@ func buildTestAttestationObjectKey(t *testing.T, aaguid uuid.UUID, clientDataHas
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
+	}
+	if ck.cose != nil {
+		ck.curve = elliptic.P256() // unused; the encoding below is replaced
 	}
 	credKey, err := ecdsa.GenerateKey(ck.curve, rand.Reader)
 	if err != nil {
@@ -228,6 +236,9 @@ func buildTestAttestationObjectKey(t *testing.T, aaguid uuid.UUID, clientDataHas
 	if err != nil {
 		t.Fatalf("marshal COSE key: %v", err)
 	}
+	if ck.cose != nil {
+		coseKeyBytes = ck.cose
+	}
 
 	rpIDHash := sha256.Sum256([]byte("test-rp"))
 	credentialID := []byte("test-credential-id")
@@ -260,6 +271,9 @@ func buildTestAttestationObjectKey(t *testing.T, aaguid uuid.UUID, clientDataHas
 	attObjBytes, err := webauthncbor.Marshal(attObj)
 	if err != nil {
 		t.Fatalf("marshal attestation object: %v", err)
+	}
+	if ck.cose != nil {
+		return attObjBytes, nil
 	}
 	return attObjBytes, &credKey.PublicKey
 }
@@ -545,29 +559,55 @@ func TestFIDO2AttestationService_P384CredentialKey(t *testing.T) {
 	}
 }
 
-// fido2EC2Curve binds curve, algorithm and coordinate width together.
-func TestFido2EC2Curve(t *testing.T) {
-	key := func(alg, curve int64, size int) webauthncose.EC2PublicKeyData {
-		return webauthncose.EC2PublicKeyData{
-			PublicKeyData: webauthncose.PublicKeyData{KeyType: 2, Algorithm: alg},
-			Curve:         curve, XCoord: make([]byte, size), YCoord: make([]byte, size),
-		}
-	}
-	for name, tc := range map[string]struct {
-		key  webauthncose.EC2PublicKeyData
-		want string
-	}{
-		"P-256 ES256":            {key(-7, 1, 32), "P-256"},
-		"P-384 ES384":            {key(-35, 2, 48), "P-384"},
-		"P-384 under ES256":      {key(-7, 2, 48), ""},
-		"P-256 under ES384":      {key(-35, 1, 32), ""},
-		"P-384 short coordinate": {key(-35, 2, 32), ""},
-		"P-256 long coordinate":  {key(-7, 1, 48), ""},
-		"P-521":                  {key(-36, 3, 66), ""},
-	} {
-		got, err := fido2EC2Curve(tc.key)
-		if got != tc.want || (err == nil) != (tc.want != "") {
-			t.Errorf("%s: got %q, %v; want %q", name, got, err, tc.want)
-		}
+// A credential key of every algorithm is accepted under the default list
+// (Brainpool once named), and its evidence is stored under the thumbprint the
+// key has as a JWK.
+func TestFIDO2AttestationService_CredentialKeyAlgorithms(t *testing.T) {
+	for _, a := range sigalg.All() {
+		t.Run(a.Name, func(t *testing.T) {
+			pub := sigalgtest.GenerateKey(t, a.Name).Public()
+			verify := func(list []string) (storage.KeyAttestationStore, error) {
+				store := memory.NewStore()
+				if err := store.WalletInstances().Upsert(context.Background(), &domain.WalletInstance{ID: "test-instance"}); err != nil {
+					t.Fatalf("seed instance: %v", err)
+				}
+				cfg := testFIDO2AttestationConfig(true)
+				cfg.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms = list
+				svc := NewFIDO2AttestationService(cfg, store.WalletInstances(), store.KeyAttestations(),
+					newTestTrustService(t, &stubEvaluator{decision: true}), zap.NewNop())
+				hash := make([]byte, 32)
+				obj, _ := buildTestAttestationObjectKey(t, uuid.New(), hash, 0x40, testCredKey{cose: testCOSEKey(t, pub, 0)})
+				return store.KeyAttestations(), svc.Verify(context.Background(), &FIDO2AttestationRequest{
+					WalletInstanceID: "test-instance", AttestationObject: obj, ClientDataHash: hash,
+				})
+			}
+
+			_, err := verify(nil)
+			if (err == nil) != a.Registered {
+				t.Fatalf("default list: err = %v, want accepted=%v", err, a.Registered)
+			}
+			records, err := verify([]string{a.Name})
+			if err != nil {
+				t.Fatalf("list naming %s: %v", a.Name, err)
+			}
+			m, err := jwk.FromPublicKey(pub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tp, err := jwk.Thumbprint(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := records.GetByKeyThumbprint(context.Background(), tp); err != nil {
+				t.Fatalf("no evidence under the key's JWK thumbprint: %v", err)
+			}
+			other := "ES256"
+			if a.Name == other {
+				other = "ES384"
+			}
+			if _, err := verify([]string{other}); !errors.Is(err, ErrFIDO2AttestationInvalid) {
+				t.Fatalf("list without %s: err = %v", a.Name, err)
+			}
+		})
 	}
 }

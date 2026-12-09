@@ -348,13 +348,44 @@ func TestAndroidKey_P384Key(t *testing.T) {
 	h.invalid(h.chain(kd, leafOpts{}), "curve")
 }
 
-// A key on a curve outside the supported set is refused whatever is attested.
-func TestAndroidKey_P521KeyIsInvalid(t *testing.T) {
-	h := newAKHarness(t, nil)
-	h.pop = genKeyOn(t, elliptic.P521())
-	kd := h.goodKD()
-	kd.Curve = intp(3)
-	h.invalid(h.chain(kd, leafOpts{}), "unsupported curve")
+// android_key_attestation.key_algorithms is this verifier's own list: unset it
+// admits ES256 and ES384, and it admits exactly what it names otherwise.
+func TestAndroidKey_KeyAlgorithms(t *testing.T) {
+	curves := map[string]struct {
+		curve   elliptic.Curve
+		ecCurve int
+	}{"ES256": {elliptic.P256(), androidCurveP256}, "ES384": {elliptic.P384(), androidCurveP384}, "ES512": {elliptic.P521(), androidCurveP521}}
+	for _, tc := range []struct {
+		list []string
+		want map[string]bool
+	}{
+		{nil, map[string]bool{"ES256": true, "ES384": true, "ES512": false}},
+		{[]string{"ES256"}, map[string]bool{"ES256": true, "ES384": false, "ES512": false}},
+		{[]string{"ES512", "ES384"}, map[string]bool{"ES256": false, "ES384": true, "ES512": true}},
+	} {
+		for alg, want := range tc.want {
+			h := newAKHarness(t, func(c *config.AndroidKeyAttestationConfig) { c.KeyAlgorithms = tc.list })
+			h.pop = genKeyOn(t, curves[alg].curve)
+			kd := h.goodKD()
+			kd.Curve = intp(curves[alg].ecCurve)
+			if want {
+				h.ok(h.chain(kd, leafOpts{}))
+			} else {
+				h.invalid(h.chain(kd, leafOpts{}), "keys are not accepted")
+			}
+		}
+	}
+	// An algorithm KeyMint cannot attest, an unknown name and a repeated one
+	// are refused when the verifier is built.
+	for _, bad := range [][]string{{"ES256", "ML-DSA-44"}, {"Ed25519"}, {"ES999"}, {"ES256", "ES256"}} {
+		fx := newChainFixture(t)
+		_, err := NewAndroidKeyAttestationVerifier(config.AndroidKeyAttestationConfig{
+			TrustAnchorsPEM: fx.rootPEM(), AllowedAppDigests: []string{testAppDigestHex()}, KeyAlgorithms: bad,
+		}, zap.NewNop(), &fakeStatusFetcher{})
+		if err == nil || !strings.Contains(err.Error(), "key_algorithms") {
+			t.Errorf("list %v: err = %v", bad, err)
+		}
+	}
 }
 
 func TestAndroidKey_AppAllowlist(t *testing.T) {

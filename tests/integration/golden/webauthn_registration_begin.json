@@ -30,6 +30,22 @@
           "type": "public-key"
         },
         {
+          "alg": -36,
+          "type": "public-key"
+        },
+        {
+          "alg": -48,
+          "type": "public-key"
+        },
+        {
+          "alg": -49,
+          "type": "public-key"
+        },
+        {
+          "alg": -50,
+          "type": "public-key"
+        },
+        {
           "alg": -257,
           "type": "public-key"
         }

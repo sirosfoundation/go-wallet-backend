@@ -3705,6 +3705,13 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 	for key, set := range map[string]func(*Config, []string){
 		"wallet_provider.wia.pop_algorithms": func(c *Config, v []string) { c.WalletProvider.WIA.PopAlgorithms = v },
 		"trust.jwt_algorithms":               func(c *Config, v []string) { c.Trust.JWTAlgorithms = v },
+		"wallet_provider.attestation.fido2_attestation.key_algorithms": func(c *Config, v []string) {
+			c.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms = v
+		},
+		"wallet_provider.attestation.android_key_attestation.key_algorithms": func(c *Config, v []string) {
+			c.WalletProvider.Attestation.AndroidKeyAttestation.KeyAlgorithms = v
+		},
+		"server.passkey_algorithms": func(c *Config, v []string) { c.Server.PasskeyAlgorithms = v },
 	} {
 		for _, bad := range [][]string{{"ES256", "ES999"}, {"ES256", "ES256"}, {"EdDSA"}} {
 			c := &Config{}
@@ -3715,8 +3722,23 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 			}
 		}
 	}
+	// Passkeys may also use RS256, once.
+	c = &Config{}
+	c.Server.PasskeyAlgorithms = []string{"ES256", "RS256", "ML-DSA-44"}
+	if err := c.validateSignatureAlgorithms(); err != nil {
+		t.Errorf("passkey list with RS256: %v", err)
+	}
+	c.Server.PasskeyAlgorithms = []string{"RS256", "RS256"}
+	if err := c.validateSignatureAlgorithms(); err == nil {
+		t.Error("RS256 listed twice was accepted")
+	}
+	c = &Config{}
+	c.Trust.JWTAlgorithms = []string{"RS256"}
+	if err := c.validateSignatureAlgorithms(); err == nil {
+		t.Error("RS256 was accepted outside server.passkey_algorithms")
+	}
 	// Every list is covered by validation.
-	if got := len((&Config{}).signatureAlgorithmLists()); got != 2 {
+	if got := len((&Config{}).signatureAlgorithmLists()); got != 4 {
 		t.Errorf("signatureAlgorithmLists has %d entries", got)
 	}
 }
