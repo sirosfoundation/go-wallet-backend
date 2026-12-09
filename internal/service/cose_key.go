@@ -49,6 +49,7 @@ var coseImpliedCurve = map[int64]int64{
 	-51: 2, // ESP384: P-384
 	-52: 3, // ESP512: P-521
 	-19: 6, // Ed25519
+	-53: 7, // Ed448
 }
 
 // coseEdDSA is the generic EdDSA identifier.

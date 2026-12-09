@@ -173,7 +173,7 @@ func TestParseCOSECredentialKey_ShortCoordinate(t *testing.T) {
 // which names the curve; it reads as the same key, with the same thumbprint,
 // as one that states it. A generic identifier needs crv.
 func TestParseCOSECredentialKey_OmittedCurve(t *testing.T) {
-	for alg, name := range map[int64]string{-9: "ES256", -51: "ES384", -52: "ES512", -19: "Ed25519"} {
+	for alg, name := range map[int64]string{-9: "ES256", -51: "ES384", -52: "ES512", -19: "Ed25519", -53: "Ed448"} {
 		pub := sigalgtest.GenerateKey(t, name).Public()
 		m, err := jwk.FromPublicKey(pub)
 		if err != nil {
@@ -187,7 +187,8 @@ func TestParseCOSECredentialKey_OmittedCurve(t *testing.T) {
 			return b
 		}
 		key := map[int]any{1: 2, 3: alg, -2: dec("x")}
-		if name == "Ed25519" {
+		okp := name == "Ed25519" || name == "Ed448"
+		if okp {
 			key[1] = 1
 		} else {
 			key[-3] = dec("y")
@@ -206,15 +207,25 @@ func TestParseCOSECredentialKey_OmittedCurve(t *testing.T) {
 		if got.Alg.Name != name || gotTP != wantTP {
 			t.Errorf("%s without crv: %s %s, want %s", name, got.Alg.Name, gotTP, wantTP)
 		}
-		// The same key under its generic identifier needs crv.
-		key[3] = got.Alg.COSE
+		// The same key under its generic identifier needs crv. Ed448 has no
+		// other identifier than -53; EdDSA (-8) is its generic one.
+		generic := got.Alg.COSE
+		if name == "Ed448" {
+			generic = -8
+		}
+		key[3] = generic
 		if _, err := parseCOSECredentialKey(mustCBOR(t, key)); err == nil {
-			t.Errorf("%s under generic alg %d was accepted without crv", name, got.Alg.COSE)
+			t.Errorf("%s under generic alg %d was accepted without crv", name, generic)
 		}
 		// A stated curve that is not the implied one is refused.
 		key[3], key[-1] = alg, 2
-		if name == "ES384" {
+		switch {
+		case name == "ES384":
 			key[-1] = 1
+		case name == "Ed448":
+			key[-1] = 6
+		case okp:
+			key[-1] = 7
 		}
 		if _, err := parseCOSECredentialKey(mustCBOR(t, key)); err == nil {
 			t.Errorf("%s (alg %d) was accepted with another curve", name, alg)
