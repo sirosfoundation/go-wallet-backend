@@ -89,7 +89,7 @@ func TestGenerateKeyAttestation_TopLevelSecurityProperties(t *testing.T) {
 	}
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 
 	secProps := &SecurityProperties{
@@ -177,7 +177,7 @@ func TestGenerateKeyAttestation_SecurityProperties_TrustedWhenAllBatchKeysHaveEv
 	}
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 	thumbprint, err := jwk.Thumbprint(jwks[0])
 	if err != nil {
@@ -225,7 +225,7 @@ func TestGenerateKeyAttestation_InstanceKeyEvidenceDoesNotUnlockClaims(t *testin
 			if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: instanceID}); err != nil {
 				t.Fatal(err)
 			}
-			jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+			jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 			thumbprint, err := jwk.Thumbprint(jwks[0])
 			if err != nil {
 				t.Fatal(err)
@@ -273,7 +273,7 @@ func TestGenerateKeyAttestation_SecurityProperties_ClampedWhenOnlySomeBatchKeysH
 	}
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "attested-x", "y": "attested-y"},
+		{"kty": "EC", "crv": "P-256", "x": "attested-xAA", "y": "attested-yAA"},
 		{"kty": "EC", "crv": "P-256", "x": "unattested-x", "y": "unattested-y"},
 	}
 	attestedThumbprint, err := jwk.Thumbprint(jwks[0])
@@ -323,7 +323,7 @@ func TestGenerateKeyAttestation_SecurityProperties_UnrelatedPriorAttestationDoes
 
 	// An earlier, unrelated key (e.g. this instance's identity key, or a
 	// prior FIDO2-backed credential batch) was verified hardware-attested...
-	priorJWK := map[string]interface{}{"kty": "EC", "crv": "P-256", "x": "prior-x", "y": "prior-y"}
+	priorJWK := map[string]interface{}{"kty": "EC", "crv": "P-256", "x": "prior-xA", "y": "prior-yA"}
 	priorThumbprint, err := jwk.Thumbprint(priorJWK)
 	if err != nil {
 		t.Fatalf("compute thumbprint: %v", err)
@@ -339,7 +339,7 @@ func TestGenerateKeyAttestation_SecurityProperties_UnrelatedPriorAttestationDoes
 	// ...but THIS batch's keys (e.g. softkey-generated) are entirely
 	// different and have no evidence of their own.
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "new-batch-x", "y": "new-batch-y"},
+		{"kty": "EC", "crv": "P-256", "x": "new-batch-xA", "y": "new-batch-yA"},
 	}
 	secProps := &SecurityProperties{KeyStorage: []string{"iso_18045_high"}}
 
@@ -366,7 +366,7 @@ func TestGenerateKeyAttestation_CertificationStringClampedToFloor(t *testing.T) 
 	svc := newTestWalletProviderService(t)
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 
 	secProps := &SecurityProperties{
@@ -405,7 +405,7 @@ func TestGenerateKeyAttestation_SecurityProperties_ClampedWithoutInstance(t *tes
 	svc := newTestWalletProviderService(t)
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 	secProps := &SecurityProperties{
 		KeyStorage:         []string{"iso_18045_high"},
@@ -442,7 +442,7 @@ func TestGenerateKeyAttestation_SecurityProperties_ClampedForBackendAttestedInst
 		t.Fatal(err)
 	}
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	secProps := &SecurityProperties{KeyStorage: []string{"iso_18045_high"}}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", secProps, instanceID, "")
@@ -460,7 +460,7 @@ func TestGenerateKeyAttestation_SecurityProperties_ClampedForBackendAttestedInst
 func TestGenerateKeyAttestation_SecurityProperties_ClampedForUnknownInstance(t *testing.T) {
 	svc, _, _ := newTestWalletProviderServiceWithInstances(t)
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	secProps := &SecurityProperties{KeyStorage: []string{"iso_18045_high"}}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", secProps, "does-not-exist", "")
@@ -488,7 +488,7 @@ func TestGenerateKeyAttestation_SecurityProperties_NormalizesRawVocabulary(t *te
 		t.Fatal(err)
 	}
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	secProps := &SecurityProperties{
 		KeyStorage:         []string{"hardware"},
 		UserAuthentication: []string{"none"},
@@ -522,7 +522,7 @@ func TestGenerateKeyAttestation_SecurityProperties_UnrecognizedValueDefaultsToBa
 		t.Fatal(err)
 	}
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	secProps := &SecurityProperties{KeyStorage: []string{"quantum_vault"}}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", secProps, instanceID, "")
@@ -566,7 +566,7 @@ func TestGenerateKeyAttestation_NoSecurityProperties(t *testing.T) {
 	svc := newTestWalletProviderService(t)
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", nil, "", "")
@@ -596,7 +596,7 @@ func TestGenerateKeyAttestation_NoSecurityProperties_TrustedStillEmitsFloor(t *t
 	}
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", nil, instanceID, "")
@@ -616,7 +616,7 @@ func TestGenerateKeyAttestation_StandardClaims(t *testing.T) {
 	svc := newTestWalletProviderService(t)
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "my-nonce", nil, "", "")
@@ -676,7 +676,7 @@ func TestGenerateKeyAttestation_NoRevocationClaims(t *testing.T) {
 	svc := newTestWalletProviderService(t)
 
 	jwks := []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"},
+		{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"},
 	}
 
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "nonce", nil, "", "")

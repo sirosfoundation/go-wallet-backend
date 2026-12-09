@@ -475,7 +475,7 @@ func TestPreview_DisabledReturnsTheLegacyResult(t *testing.T) {
 	if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: "n", AttestationSource: "platform_attested", Status: domain.InstanceStatusActive, LastAttestedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	sp := &SecurityProperties{KeyStorage: []string{"iso_18045_high"}}
 
 	got, err := svc.PreviewAssurance(context.Background(), &AssurancePreviewRequest{WalletInstanceID: "n", JWKS: jwks, SecurityProperties: sp})
