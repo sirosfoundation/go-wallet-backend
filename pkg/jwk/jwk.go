@@ -20,6 +20,12 @@ import (
 	"github.com/gematik/zero-lab/go/brainpool"
 )
 
+// b64Strict decodes base64url with no padding and refuses an encoding whose
+// unused trailing bits are not zero. A key then has one encoding, and so one
+// thumbprint: the thumbprint is computed over the encoded members, and a
+// second spelling of the same key would get a second thumbprint.
+var b64Strict = base64.RawURLEncoding.Strict()
+
 // Thumbprint computes the JWK Thumbprint (RFC 7638) of a public JWK. The
 // members hashed are the required ones of the key type, in lexicographic
 // order: crv, kty, x, y for EC; crv, kty, x for OKP (RFC 8037 §2); alg, kty,
@@ -45,6 +51,13 @@ func Thumbprint(jwk map[string]interface{}) (string, error) {
 		v, _ := jwk[m].(string)
 		if v == "" {
 			return "", fmt.Errorf("incomplete %s JWK (missing %s)", kty, m)
+		}
+		// Key material must be in its one accepted spelling (see b64Strict),
+		// so that a key has one thumbprint.
+		if m == "x" || m == "y" || m == "pub" {
+			if _, err := b64Strict.DecodeString(v); err != nil {
+				return "", fmt.Errorf("%s JWK member %s is not canonical base64url", kty, m)
+			}
 		}
 		val, err := json.Marshal(v)
 		if err != nil {
@@ -88,7 +101,7 @@ func parseOKP(jwk map[string]interface{}) (crypto.PublicKey, error) {
 	if crv == "" || xB64 == "" {
 		return nil, errors.New("incomplete OKP JWK")
 	}
-	x, err := base64.RawURLEncoding.DecodeString(xB64)
+	x, err := b64Strict.DecodeString(xB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode x: %w", err)
 	}
@@ -128,7 +141,7 @@ func parseAKP(jwk map[string]interface{}) (crypto.PublicKey, error) {
 		if p.alg != alg {
 			continue
 		}
-		raw, err := base64.RawURLEncoding.DecodeString(pubB64)
+		raw, err := b64Strict.DecodeString(pubB64)
 		if err != nil {
 			return nil, fmt.Errorf("decode pub: %w", err)
 		}
@@ -215,11 +228,11 @@ func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
 		return nil, fmt.Errorf("unsupported curve %q", crv)
 	}
 
-	xBytes, err := base64.RawURLEncoding.DecodeString(xB64)
+	xBytes, err := b64Strict.DecodeString(xB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode x: %w", err)
 	}
-	yBytes, err := base64.RawURLEncoding.DecodeString(yB64)
+	yBytes, err := b64Strict.DecodeString(yB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode y: %w", err)
 	}

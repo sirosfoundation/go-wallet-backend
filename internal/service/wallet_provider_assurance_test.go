@@ -36,7 +36,7 @@ func TestKeyAttestationTrustsBatch_PlatformSourceNames(t *testing.T) {
 		if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: "i", AttestationSource: source, LastAttestedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 		if got := svc.keyAttestationTrustsBatch(context.Background(), "i", jwks); got != want {
 			t.Errorf("source %q: trusted = %v, want %v", source, got, want)
 		}
@@ -45,7 +45,7 @@ func TestKeyAttestationTrustsBatch_PlatformSourceNames(t *testing.T) {
 
 func TestGenerateKeyAttestation_LegacyPlatformAttestedEndToEnd(t *testing.T) {
 	svc, instances, _ := newTestWalletProviderServiceWithInstances(t)
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	sp := &SecurityProperties{KeyStorage: []string{"iso_18045_high"}}
 	for source, want := range map[string]string{
 		"platform_attested":    "iso_18045_high",
@@ -73,7 +73,7 @@ func TestGenerateKeyAttestation_AssuranceDisabledKeepsLegacyClamp(t *testing.T) 
 	if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: "i", AttestationSource: "backend_attested"}); err != nil {
 		t.Fatal(err)
 	}
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "n",
 		&SecurityProperties{KeyStorage: []string{"iso_18045_high"}, Certification: map[string]interface{}{"scheme": "EUCC"}}, "i", "")
 	if err != nil {
@@ -160,8 +160,8 @@ func markAttested(t *testing.T, keys storage.KeyAttestationStore, j map[string]i
 
 func twoKeys() []map[string]interface{} {
 	return []map[string]interface{}{
-		{"kty": "EC", "crv": "P-256", "x": "k1x", "y": "k1y"},
-		{"kty": "EC", "crv": "P-256", "x": "k2x", "y": "k2y"},
+		{"kty": "EC", "crv": "P-256", "x": "k1xA", "y": "k1yA"},
+		{"kty": "EC", "crv": "P-256", "x": "k2xA", "y": "k2yA"},
 	}
 }
 
@@ -433,7 +433,7 @@ func TestInstanceOwnership_ForeignInstanceLendsNoEvidence(t *testing.T) {
 		if c.caller != nil {
 			ctx = WithKeyAttestationCaller(ctx, *c.caller)
 		}
-		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 
 		// Legacy path.
 		if got := svc.keyAttestationTrustsBatch(ctx, "i", jwks); got != c.want {
@@ -481,7 +481,7 @@ func TestInstanceStatus_DeactivatedInstanceLendsNoEvidence(t *testing.T) {
 		if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: "i", Status: status, AttestationSource: "platform_attested", LastAttestedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 		if got := svc.keyAttestationTrustsBatch(context.Background(), "i", jwks); got != want {
 			t.Errorf("status %q: legacy trust = %v, want %v", status, got, want)
 		}
@@ -523,7 +523,7 @@ func TestInstanceFreshness_StalePlatformEvidenceLendsNothing(t *testing.T) {
 		if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: "i", AttestationSource: "platform_attested", LastAttestedAt: c.at}); err != nil {
 			t.Fatal(err)
 		}
-		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+		jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 		if got := svc.keyAttestationTrustsBatch(context.Background(), "i", jwks); got != c.want {
 			t.Errorf("%s: legacy trust = %v, want %v", c.name, got, c.want)
 		}

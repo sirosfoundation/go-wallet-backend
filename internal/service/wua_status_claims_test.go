@@ -59,7 +59,7 @@ func TestGenerateKeyAttestation_KeyStorageStatus(t *testing.T) {
 	svc, _, _ := newTestWalletProviderServiceWithInstances(t)
 	enableStatusList(svc.cfg, "")
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", nil, "untrusted-instance", "")
 	if err != nil {
 		t.Fatalf("GenerateKeyAttestation: %v", err)
@@ -96,7 +96,7 @@ func TestGenerateKeyAttestation_KeyStorageStatusDisabled(t *testing.T) {
 	svc, _, _ := newTestWalletProviderServiceWithInstances(t)
 	// Left at the zero value: disabled.
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", nil, "instance", "")
 	if err != nil {
 		t.Fatalf("GenerateKeyAttestation: %v", err)
@@ -115,7 +115,7 @@ func TestGenerateKeyAttestation_KeyStorageStatusNoURI(t *testing.T) {
 	enableStatusList(svc.cfg, "")
 	svc.cfg.Server.BaseURL = ""
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", nil, "instance", "")
 	if err != nil {
 		t.Fatalf("GenerateKeyAttestation: %v", err)
@@ -131,7 +131,7 @@ func TestGenerateKeyAttestation_KeyStorageStatusExplicitURI(t *testing.T) {
 	svc, _, _ := newTestWalletProviderServiceWithInstances(t)
 	enableStatusList(svc.cfg, "https://cdn.example.org/wp/ka-status/7")
 
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "defA"}}
 	ka, err := svc.GenerateKeyAttestation(context.Background(), jwks, "test-nonce", nil, "instance", "")
 	if err != nil {
 		t.Fatalf("GenerateKeyAttestation: %v", err)

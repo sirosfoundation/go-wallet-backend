@@ -263,7 +263,7 @@ func (testAndroidBuilder) Build(r *domain.KeyAttestationRecord) *assurance.Insta
 // orthogonal).
 func TestKeyAttestation_EvidenceNeverCarriesInstanceKey(t *testing.T) {
 	svc, instances, keys := assuranceSvc(t, nil, uvRules)
-	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "a", "y": "b"}}
+	jwks := []map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "aAAA", "y": "bAAA"}}
 	markAttestedUV(t, keys, jwks[0], "aa1", true) // credential-key evidence under the real thumbprint
 	const instanceID = "instance-key-jkt-ka"
 	if err := instances.Upsert(context.Background(), &domain.WalletInstance{ID: instanceID, Status: domain.InstanceStatusActive, AttestationSource: "platform_attested", LastAttestedAt: time.Now().UTC()}); err != nil {
