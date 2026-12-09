@@ -1466,9 +1466,12 @@ type WalletProviderConfig struct {
 	// algorithm follows the key; a key whose algorithm is not listed is
 	// refused at startup. Names as for wallet_provider.wia.pop_algorithms.
 	// Empty means every algorithm with an IANA-registered JWS name. The
-	// Brainpool algorithms sign with a PKCS#11 key only. This list covers the
-	// provider's key only: instance keys and attested keys have their own
-	// lists.
+	// Brainpool algorithms sign with a hardware-held key only. The PKCS#11
+	// key loader (wallet_provider.pkcs11) reads P-256, P-384 and P-521 keys,
+	// so a Brainpool provider key becomes loadable when that loader reads
+	// Brainpool curves; verification of Brainpool signatures is available
+	// today. This list covers the provider's key only: instance keys and
+	// attested keys have their own lists.
 	SigningAlgorithms []string `yaml:"signing_algorithms" envconfig:"SIGNING_ALGORITHMS"`
 
 	// WIA (Wallet Instance Attestation) configuration
