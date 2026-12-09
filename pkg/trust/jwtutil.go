@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -287,11 +286,21 @@ func VerifyJWTWithEmbeddedKey(jwtStr string, ext ...*cryptoutil.Extensions) (*Ke
 	}
 
 	// Verify using golang-jwt's signing method
-	if err := signingMethod.Verify(signingInput, sig, pubKey); err != nil {
+	if err := verifyWithKey(signingMethod, signingInput, sig, pubKey); err != nil {
 		return nil, fmt.Errorf("JWT signature verification failed: %w", err)
 	}
 
 	return km, nil
+}
+
+// verifyWithKey verifies sig with method after checking that an ECDSA key sits
+// on the curve the algorithm names; golang-jwt checks only the signature
+// length, so ES256 over a P-384 key would otherwise be attempted.
+func verifyWithKey(method jwt.SigningMethod, signingInput string, sig []byte, pubKey crypto.PublicKey) error {
+	if err := jwkutil.CheckAlgMatchesKey(method.Alg(), pubKey); err != nil {
+		return err
+	}
+	return method.Verify(signingInput, sig, pubKey)
 }
 
 // jwkToPublicKey converts a JWK map to a crypto.PublicKey.
@@ -314,15 +323,8 @@ func jwkToPublicKey(jwk map[string]any) (crypto.PublicKey, error) {
 func ecJWKToPublicKey(jwk map[string]any) (*ecdsa.PublicKey, error) {
 	crv, _ := jwk["crv"].(string)
 
-	var curve elliptic.Curve
-	switch crv {
-	case "P-256":
-		curve = elliptic.P256()
-	case "P-384":
-		curve = elliptic.P384()
-	case "P-521":
-		curve = elliptic.P521()
-	default:
+	curve := jwkutil.CurveForName(crv)
+	if curve == nil {
 		return nil, fmt.Errorf("unsupported EC curve: %s", crv)
 	}
 
@@ -458,7 +460,7 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 			if err != nil {
 				continue
 			}
-			if err := signingMethod.Verify(signingInput, sig, pubKey); err == nil {
+			if err := verifyWithKey(signingMethod, signingInput, sig, pubKey); err == nil {
 				return jwkMap, nil
 			}
 		}
@@ -474,7 +476,7 @@ func VerifyJWTWithResolvedKeys(jwtStr string, keys []interface{}) (map[string]in
 		if err != nil {
 			continue
 		}
-		if err := signingMethod.Verify(signingInput, sig, pubKey); err == nil {
+		if err := verifyWithKey(signingMethod, signingInput, sig, pubKey); err == nil {
 			return jwkMap, nil
 		}
 	}

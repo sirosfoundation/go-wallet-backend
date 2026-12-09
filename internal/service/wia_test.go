@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -1341,5 +1342,114 @@ func TestWSCDTypeFromKeyHome(t *testing.T) {
 		if got := wscdTypeFromKeyHome(home); got != want {
 			t.Errorf("%q: got %q want %q", home, got, want)
 		}
+	}
+}
+
+// popForKey builds a WIA-PoP for key under alg. The signature is produced
+// directly, so alg need not be the one bound to the key's curve.
+func popForKey(t *testing.T, key *ecdsa.PrivateKey, alg, nonce string) string {
+	t.Helper()
+	size := (key.Curve.Params().BitSize + 7) / 8
+	header, err := json.Marshal(map[string]interface{}{
+		"alg": alg,
+		"typ": "oauth-client-attestation-pop+jwt",
+		"jwk": map[string]interface{}{
+			"kty": "EC",
+			"crv": jwkpkg.NameForCurve(key.Curve),
+			"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, size))),
+			"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, size))),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	payload, err := json.Marshal(map[string]interface{}{
+		"iss":   "urn:wallet:instance:test-123",
+		"iat":   now.Unix(),
+		"exp":   now.Add(5 * time.Minute).Unix(),
+		"nonce": nonce,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	method, ok := jwt.GetSigningMethod(alg).(*jwt.SigningMethodECDSA)
+	if !ok {
+		t.Fatalf("%s is not an ECDSA method", alg)
+	}
+	h := method.Hash.New()
+	h.Write([]byte(input))
+	r, s, err := ecdsa.Sign(rand.Reader, key, h.Sum(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 2*method.KeySize)
+	r.FillBytes(sig[:method.KeySize])
+	s.FillBytes(sig[method.KeySize:])
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+// A wallet instance key on P-384 proves possession with ES384, and the WIA is
+// bound to that key.
+func TestGenerateWIA_ES384Pop(t *testing.T) {
+	svc, _ := newTestWIAService(t)
+	challenge, _, err := svc.CreateChallenge(context.Background(), domain.DefaultTenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wia, err := svc.GenerateWIA(context.Background(), domain.DefaultTenantID, nil, &WIARequest{
+		Pop: popForKey(t, key, "ES384", challenge), Challenge: challenge,
+	})
+	if err != nil {
+		t.Fatalf("GenerateWIA: %v", err)
+	}
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(wia, claims); err != nil {
+		t.Fatal(err)
+	}
+	cnf, _ := claims["cnf"].(map[string]interface{})
+	cnfJWK, _ := cnf["jwk"].(map[string]interface{})
+	got, err := jwkpkg.ParseECPublicKey(cnfJWK)
+	if err != nil {
+		t.Fatalf("cnf.jwk: %v", err)
+	}
+	if !got.Equal(&key.PublicKey) {
+		t.Fatal("WIA cnf.jwk is not the P-384 instance key")
+	}
+}
+
+// The PoP algorithm must be the one bound to the key's curve, and must be one
+// the service accepts.
+func TestGenerateWIA_PopAlgMustMatchKeyCurve(t *testing.T) {
+	for name, tc := range map[string]struct {
+		curve elliptic.Curve
+		alg   string
+	}{
+		"ES384 over P-256": {elliptic.P256(), "ES384"},
+		"ES512 over P-384": {elliptic.P384(), "ES512"},
+		"ES512 over P-521": {elliptic.P521(), "ES512"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newTestWIAService(t)
+			challenge, _, err := svc.CreateChallenge(context.Background(), domain.DefaultTenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = svc.GenerateWIA(context.Background(), domain.DefaultTenantID, nil, &WIARequest{
+				Pop: popForKey(t, key, tc.alg, challenge), Challenge: challenge,
+			})
+			if !errors.Is(err, ErrWIAPopInvalid) {
+				t.Fatalf("expected ErrWIAPopInvalid, got %v", err)
+			}
+		})
 	}
 }

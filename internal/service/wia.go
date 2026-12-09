@@ -707,6 +707,10 @@ func (s *WIAService) applyAssurance(ctx context.Context, jkt string, att *wiaAtt
 	return nil
 }
 
+// wiaPopAlgs are the JWS algorithms a WIA-PoP may be signed with. The key's
+// curve must also be the one the algorithm names (see validatePop).
+var wiaPopAlgs = []string{"ES256", "ES384"}
+
 // validatePop validates the WIA-PoP JWT and extracts the cnf key.
 func (s *WIAService) validatePop(popJWT string, expectedNonce string) (map[string]interface{}, error) {
 	// Parse without verification first to extract the self-signed JWK from the header.
@@ -746,8 +750,12 @@ func (s *WIAService) validatePop(popJWT string, expectedNonce string) (map[strin
 		if _, ok := t.Method.(*jwt.SigningMethodECDSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
+		// The algorithm must be the one bound to the key's curve.
+		if err := jwk.CheckAlgMatchesKey(t.Method.Alg(), pubKey); err != nil {
+			return nil, err
+		}
 		return pubKey, nil
-	}, jwt.WithValidMethods([]string{"ES256"}),
+	}, jwt.WithValidMethods(wiaPopAlgs),
 		jwt.WithLeeway(config.JWTLeeway))
 	if err != nil {
 		return nil, fmt.Errorf("pop signature verification: %w", err)

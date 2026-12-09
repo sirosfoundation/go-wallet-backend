@@ -53,8 +53,8 @@ func Thumbprint(jwk map[string]interface{}) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(hash[:]), nil
 }
 
-// ParseECPublicKey parses an EC public key from a JWK map.
-// Only P-256 is currently accepted.
+// ParseECPublicKey parses an EC public key from a JWK map. The curves
+// accepted are those CurveForName knows.
 func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
 	kty, _ := jwk["kty"].(string)
 	if kty != "EC" {
@@ -69,8 +69,9 @@ func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
 		return nil, errors.New("incomplete EC JWK")
 	}
 
-	if crv != "P-256" {
-		return nil, fmt.Errorf("unsupported curve %q: only P-256 is accepted", crv)
+	curve := CurveForName(crv)
+	if curve == nil {
+		return nil, fmt.Errorf("unsupported curve %q", crv)
 	}
 
 	xBytes, err := base64.RawURLEncoding.DecodeString(xB64)
@@ -80,11 +81,6 @@ func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
 	yBytes, err := base64.RawURLEncoding.DecodeString(yB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode y: %w", err)
-	}
-
-	curve := CurveForName(crv)
-	if curve == nil {
-		return nil, fmt.Errorf("unsupported curve: %s", crv)
 	}
 
 	pubKey, err := BuildECPublicKeyFromCoordinates(curve, xBytes, yBytes)
@@ -101,10 +97,7 @@ func ParseECPublicKey(jwk map[string]interface{}) (*ecdsa.PublicKey, error) {
 // size, and anything longer is rejected outright - both to reject a
 // malformed/adversarial JWK claiming an oversized coordinate and to bound
 // the uncompressed-point allocation below to small curve-fixed constants.
-// Curve-agnostic (any curve elliptic.Curve/ecdsa.ParseUncompressedPublicKey
-// accepts) so callers needing P-384/P-521 support beyond ParseECPublicKey's
-// P-256-only scope can still share this one coordinate-handling
-// implementation.
+// Curve-agnostic: any curve ecdsa.ParseUncompressedPublicKey accepts.
 func BuildECPublicKeyFromCoordinates(curve elliptic.Curve, xBytes, yBytes []byte) (*ecdsa.PublicKey, error) {
 	byteLen := (curve.Params().BitSize + 7) / 8
 	if len(xBytes) > byteLen || len(yBytes) > byteLen {
@@ -127,13 +120,67 @@ func BuildECPublicKeyFromCoordinates(curve elliptic.Curve, xBytes, yBytes []byte
 	return ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
 }
 
-// CurveForName returns the elliptic curve for the given JWK crv name.
-// Only P-256 is currently supported.
+// ecCurves is the one table of EC curves this package knows: the JWK crv
+// name, the curve, and the JWS algorithm bound to it (RFC 7518 §3.4).
+var ecCurves = []struct {
+	name  string
+	curve elliptic.Curve
+	alg   string
+}{
+	{"P-256", elliptic.P256(), "ES256"},
+	{"P-384", elliptic.P384(), "ES384"},
+	{"P-521", elliptic.P521(), "ES512"},
+}
+
+// CurveForName returns the elliptic curve for the given JWK crv name, or nil
+// for a curve this package does not know.
 func CurveForName(name string) elliptic.Curve {
-	switch name {
-	case "P-256":
-		return elliptic.P256()
-	default:
+	for _, c := range ecCurves {
+		if c.name == name {
+			return c.curve
+		}
+	}
+	return nil
+}
+
+// NameForCurve returns the JWK crv name of curve, or "" for a curve this
+// package does not know.
+func NameForCurve(curve elliptic.Curve) string {
+	for _, c := range ecCurves {
+		if c.curve == curve {
+			return c.name
+		}
+	}
+	return ""
+}
+
+// ECDSAAlgForCurve returns the JWS algorithm bound to curve (ES256 for P-256,
+// ES384 for P-384, ES512 for P-521), or "" for a curve this package does not
+// know.
+func ECDSAAlgForCurve(curve elliptic.Curve) string {
+	for _, c := range ecCurves {
+		if c.curve == curve {
+			return c.alg
+		}
+	}
+	return ""
+}
+
+// CheckAlgMatchesKey refuses an ECDSA key used under a JWS algorithm bound to
+// another curve. JWS fixes the curve per algorithm, yet a verifier that only
+// derives the hash from alg would let, say, ES256 verify over a P-384 key.
+// Keys of other types pass: their algorithms carry no curve to compare.
+func CheckAlgMatchesKey(alg string, key any) error {
+	pub, ok := key.(*ecdsa.PublicKey)
+	if !ok {
 		return nil
 	}
+	want := ECDSAAlgForCurve(pub.Curve)
+	if want == "" {
+		return errors.New("unsupported EC curve")
+	}
+	if alg != want {
+		return fmt.Errorf("alg %q does not match the key's curve %s (expected %s)", alg, NameForCurve(pub.Curve), want)
+	}
+	return nil
 }

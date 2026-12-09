@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -799,5 +800,93 @@ func TestDecodeX5CCert(t *testing.T) {
 	}
 	if !errors.Is(err, stdErr) || !errors.Is(err, urlErr) {
 		t.Fatalf("error %q must carry both decode failures", err)
+	}
+}
+
+// crossCurveJWT returns a JWT whose header claims ES384 while the signature is
+// by a P-256 key: r and s are padded to ES384's 96 bytes and cover the SHA-384
+// digest, so a verifier that takes only the hash from alg accepts it.
+func crossCurveJWT(t *testing.T, key *ecdsa.PrivateKey, header map[string]any) string {
+	t.Helper()
+	header["alg"] = "ES384"
+	hb, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := base64.RawURLEncoding.EncodeToString(hb) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"test"}`))
+	digest := sha512.Sum384([]byte(input))
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 96)
+	r.FillBytes(sig[:48])
+	s.FillBytes(sig[48:])
+	// Without the curve check this is a valid ES384 signature to golang-jwt.
+	if err := jwt.SigningMethodES384.Verify(input, sig, &key.PublicKey); err != nil {
+		t.Fatalf("fixture is not accepted by the bare signing method: %v", err)
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func ecTestJWK(k *ecdsa.PublicKey, crv string) map[string]any {
+	size := (k.Curve.Params().BitSize + 7) / 8
+	return map[string]any{
+		"kty": "EC",
+		"crv": crv,
+		"x":   base64.RawURLEncoding.EncodeToString(k.X.FillBytes(make([]byte, size))),
+		"y":   base64.RawURLEncoding.EncodeToString(k.Y.FillBytes(make([]byte, size))),
+	}
+}
+
+// The algorithm in the header must be the one bound to the key's curve.
+func TestVerifyJWT_AlgMustMatchKeyCurve(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwkMap := ecTestJWK(&p256.PublicKey, "P-256")
+
+	t.Run("embedded key", func(t *testing.T) {
+		tok := crossCurveJWT(t, p256, map[string]any{"jwk": jwkMap})
+		if _, err := VerifyJWTWithEmbeddedKey(tok); err == nil {
+			t.Fatal("ES384 over a P-256 key was accepted")
+		}
+	})
+	t.Run("resolved keys", func(t *testing.T) {
+		tok := crossCurveJWT(t, p256, map[string]any{})
+		if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{map[string]interface{}(jwkMap)}); err == nil {
+			t.Fatal("ES384 over a P-256 key was accepted")
+		}
+	})
+	t.Run("resolved keys by kid", func(t *testing.T) {
+		withKid := ecTestJWK(&p256.PublicKey, "P-256")
+		withKid["kid"] = "k1"
+		tok := crossCurveJWT(t, p256, map[string]any{"kid": "k1"})
+		if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{map[string]interface{}(withKid)}); err == nil {
+			t.Fatal("ES384 over a P-256 key was accepted")
+		}
+	})
+}
+
+// ES384 with a P-384 key verifies on both paths.
+func TestVerifyJWT_ES384(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwkMap := ecTestJWK(&p384.PublicKey, "P-384")
+	token := jwt.NewWithClaims(jwt.SigningMethodES384, jwt.MapClaims{"sub": "test"})
+	token.Header["jwk"] = jwkMap
+	tok, err := token.SignedString(p384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyJWTWithEmbeddedKey(tok); err != nil {
+		t.Fatalf("embedded key: %v", err)
+	}
+	if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{map[string]interface{}(jwkMap)}); err != nil {
+		t.Fatalf("resolved keys: %v", err)
 	}
 }
