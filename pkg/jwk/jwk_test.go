@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"testing"
@@ -281,5 +282,29 @@ func TestParsePublicKey_Refusals(t *testing.T) {
 	}
 	if _, err := FromPublicKey("not a key"); err == nil {
 		t.Error("FromPublicKey accepted a non-key")
+	}
+}
+
+// Keys this package has no JWK form for are refused.
+func TestFromPublicKey_Unsupported(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]crypto.PublicKey{
+		"RSA": &rsaKey.PublicKey, "P-224": &p224.PublicKey, "nil": nil,
+		"empty Brainpool key": &ecdsa.PublicKey{Curve: brainpool.P384r1()},
+		"empty P-256 key":     &ecdsa.PublicKey{Curve: elliptic.P256()},
+	} {
+		if m, err := FromPublicKey(key); err == nil {
+			t.Errorf("%s: got %v", name, m)
+		}
+	}
+	if isBrainpool(elliptic.P224()) {
+		t.Error("P-224 reported as Brainpool")
 	}
 }

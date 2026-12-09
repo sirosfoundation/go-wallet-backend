@@ -176,12 +176,12 @@ func FromPublicKey(pub crypto.PublicKey) (map[string]interface{}, error) {
 // ecCoordinates returns the fixed-width x and y coordinates of an EC key.
 func ecCoordinates(k *ecdsa.PublicKey) (x, y []byte, err error) {
 	size := (k.Curve.Params().BitSize + 7) / 8
+	if k.X == nil || k.Y == nil { //nolint:staticcheck // SA1019: an incomplete key must not reach Bytes
+		return nil, nil, errors.New("incomplete EC key")
+	}
 	if isBrainpool(k.Curve) {
 		// As in BuildECPublicKeyFromCoordinates: Brainpool keys exist only
 		// as coordinates.
-		if k.X == nil || k.Y == nil { //nolint:staticcheck // SA1019: see above
-			return nil, nil, errors.New("incomplete EC key")
-		}
 		return k.X.FillBytes(make([]byte, size)), k.Y.FillBytes(make([]byte, size)), nil //nolint:staticcheck // SA1019: see above
 	}
 	point, err := k.Bytes() // 0x04 || X || Y

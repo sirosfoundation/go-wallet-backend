@@ -55,6 +55,17 @@ func registerAppAttestAssertionVerifier(cfg *config.Config, store storage.Store,
 	keyChecker.register(v)
 }
 
+// applyTrustJWTAlgorithms installs trust.jwt_algorithms as the list pkg/trust
+// verifies JWTs against. Config.Validate has checked the list; an unusable one
+// accepts nothing.
+func applyTrustJWTAlgorithms(cfg *config.Config, logger *zap.Logger) {
+	trustAlgs, err := sigalg.SetOrDefault(cfg.Trust.JWTAlgorithms)
+	if err != nil {
+		logger.Error("trust.jwt_algorithms is invalid; no JWT signature will be accepted", zap.Error(err))
+	}
+	trust.SetJWTAlgorithms(trustAlgs)
+}
+
 // NewServices creates a new Services instance
 func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *Services {
 	// Create AAGUID validator first since WebAuthn service needs it
@@ -73,12 +84,7 @@ func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *S
 		webauthnSvc.SetAuditIdentityConfig(cfg.Audit)
 	}
 
-	// Config.Validate has checked the list; an unusable one accepts nothing.
-	trustAlgs, err := sigalg.SetOrDefault(cfg.Trust.JWTAlgorithms)
-	if err != nil {
-		logger.Error("trust.jwt_algorithms is invalid; no JWT signature will be accepted", zap.Error(err))
-	}
-	trust.SetJWTAlgorithms(trustAlgs)
+	applyTrustJWTAlgorithms(cfg, logger)
 
 	wpSvc := NewWalletProviderService(cfg, logger, store.WalletInstances(), store.KeyAttestations())
 	fido2Svc := NewFIDO2AttestationService(cfg, store.WalletInstances(), store.KeyAttestations(), engine.NewTrustService(cfg, logger), logger)
