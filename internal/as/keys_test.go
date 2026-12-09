@@ -7,13 +7,18 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 )
 
 func writeKeyPEM(t *testing.T, dir, filename string, key interface{}, blockType string) string {
@@ -201,4 +206,33 @@ func TestKeyManager_RemoveKey(t *testing.T) {
 	err = km.RemoveKey(km.ActiveKey().Kid)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot remove active key")
+}
+
+// A wallet provider key of an algorithm the authorization server does not
+// sign with (inherited through Config.EnableForRole when the AS has no key of
+// its own) stops the AS with an error that says what to configure.
+func TestNewKeyManager_InheritedProviderKeyOfAnotherAlgorithm(t *testing.T) {
+	for _, name := range []string{"ES512", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.WalletProvider.PrivateKeyPath = writeKeyPEM(t, t.TempDir(), "wp.pem", sigalgtest.GenerateKey(t, name), "PRIVATE KEY")
+			cfg.EnableForRole()
+			if cfg.AS.SigningKeyPath != cfg.WalletProvider.PrivateKeyPath {
+				t.Fatalf("the AS did not inherit the provider key: %q", cfg.AS.SigningKeyPath)
+			}
+			_, err := NewKeyManager(cfg.AS.SigningKeyPath)
+			if !errors.Is(err, ErrUnsupportedSigningKey) || !strings.Contains(err.Error(), "as.signing_key_path") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+	// The algorithms the AS does sign with are inherited and load.
+	for _, name := range []string{"ES256", "ES384", "Ed25519"} {
+		cfg := &config.Config{}
+		cfg.WalletProvider.PrivateKeyPath = writeKeyPEM(t, t.TempDir(), "wp.pem", sigalgtest.GenerateKey(t, name), "PRIVATE KEY")
+		cfg.EnableForRole()
+		if _, err := NewKeyManager(cfg.AS.SigningKeyPath); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

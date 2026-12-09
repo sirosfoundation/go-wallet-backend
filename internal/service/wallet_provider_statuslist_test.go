@@ -69,7 +69,7 @@ func TestRegisterWalletProviderStatusListRoute_ServesAllValidList(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestRegisterWalletProviderStatusListRoute_TrailingSlashBaseURL(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestRegisterWalletProviderStatusListRoute_WithCertChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwtSigner, err := signing.NewCryptoSignerES256(privKey)
+	jwtSigner, err := signing.NewCryptoSigner(privKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func newCachedStatusListRoute(t *testing.T, certChain []string) (*gin.Engine, *c
 		t.Fatal(err)
 	}
 	signer := &countingSigner{Signer: privKey}
-	jwtSigner, err := signing.NewCryptoSignerES256(signer)
+	jwtSigner, err := signing.NewCryptoSigner(signer)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -230,7 +230,7 @@ func registerWalletProviderStatusListRoute(router gin.IRoutes, wp *WalletProvide
 			claims["sub"] = base + StatusListPath
 		}
 
-		token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+		token := wp.jwtSigner.NewToken(claims)
 		token.Header["typ"] = "statuslist+jwt"
 		if len(wp.certChain) > 0 {
 			token.Header["x5c"] = wp.certChain

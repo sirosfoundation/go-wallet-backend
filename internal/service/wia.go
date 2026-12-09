@@ -165,7 +165,7 @@ func (cs *challengeStore) len() int {
 type WIAService struct {
 	cfg          *config.Config
 	logger       *zap.Logger
-	jwtSigner    *signing.CryptoSignerES256
+	jwtSigner    *signing.CryptoSigner
 	certChain    []string
 	nativeAttSvc *NativeAttestationService
 	instances    storage.WalletInstanceStore
@@ -202,7 +202,7 @@ type WIAService struct {
 
 // NewWIAService creates a new WIA service.
 // It shares the same signing key as the WalletProviderService (same x5c chain).
-func NewWIAService(cfg *config.Config, logger *zap.Logger, jwtSigner *signing.CryptoSignerES256, certChain []string, instances storage.WalletInstanceStore, auditor *audit.Emitter, challengeStore WIAChallengeStore) *WIAService {
+func NewWIAService(cfg *config.Config, logger *zap.Logger, jwtSigner *signing.CryptoSigner, certChain []string, instances storage.WalletInstanceStore, auditor *audit.Emitter, challengeStore WIAChallengeStore) *WIAService {
 	if challengeStore == nil {
 		challengeStore = newMemoryWIAChallengeStore(maxChallenges, maxChallengesPerTenant)
 	}
@@ -960,7 +960,7 @@ func (s *WIAService) signWIA(cnfJWK map[string]interface{}, jkt string, tenantID
 		claims["iss"] = s.cfg.WalletProvider.WIA.Issuer
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	token := s.jwtSigner.NewToken(claims)
 	token.Header["typ"] = "oauth-client-attestation+jwt"
 
 	switch s.cfg.WalletProvider.WIA.Mode {
