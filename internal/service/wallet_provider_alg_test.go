@@ -24,8 +24,8 @@ import (
 )
 
 // Everything the wallet provider signs or publishes takes its algorithm from
-// the provider key: the WIA, the status list, and the alg of the published
-// key. A P-256 key keeps ES256; a P-384 key gives ES384.
+// the provider key: the WIA, the key attestation, the status list, and the alg
+// of the published key. A P-256 key keeps ES256; a P-384 key gives ES384.
 func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
 	for alg, curve := range map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384()} {
 		t.Run(alg, func(t *testing.T) {
@@ -89,6 +89,13 @@ func TestWalletProvider_AlgorithmFollowsKey(t *testing.T) {
 				t.Fatalf("status list: %d %s", rec.Code, rec.Body.String())
 			}
 			verify("status list", rec.Body.String())
+
+			ka, err := wp.GenerateKeyAttestation(context.Background(),
+				[]map[string]interface{}{{"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"}}, "test-nonce", nil, "", "")
+			if err != nil {
+				t.Fatalf("GenerateKeyAttestation: %v", err)
+			}
+			verify("key attestation", ka)
 
 			rec = httptest.NewRecorder()
 			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json", nil))
