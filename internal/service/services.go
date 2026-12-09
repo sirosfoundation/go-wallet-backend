@@ -66,23 +66,29 @@ func applyTrustJWTAlgorithms(cfg *config.Config, logger *zap.Logger) {
 	trust.SetJWTAlgorithms(trustAlgs)
 }
 
+// newWebAuthnServiceForServer builds the WebAuthn service with its audit
+// emitter, or returns nil when it cannot be built.
+func newWebAuthnServiceForServer(store storage.Store, cfg *config.Config, logger *zap.Logger, validator *AAGUIDValidator) *WebAuthnService {
+	webauthnSvc, err := NewWebAuthnServiceWithValidator(store, cfg, logger, validator)
+	if err != nil {
+		logger.Warn("Failed to create WebAuthn service", zap.Error(err))
+		// Continue without WebAuthn - it will be nil
+		return nil
+	}
+	// Use the shared SET audit emitter constructor so security events
+	// (e.g. clone-authenticator warnings) are audited whenever cfg.Audit
+	// is enabled, consistent with WIA/admin-API auditing.
+	webauthnSvc.SetAuditEmitter(audit.NewFromConfig(cfg, logger))
+	webauthnSvc.SetAuditIdentityConfig(cfg.Audit)
+	return webauthnSvc
+}
+
 // NewServices creates a new Services instance
 func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *Services {
 	// Create AAGUID validator first since WebAuthn service needs it
 	aaguidValidator := NewAAGUIDValidator(cfg.Security.AAGUIDBlacklist, logger)
 
-	webauthnSvc, err := NewWebAuthnServiceWithValidator(store, cfg, logger, aaguidValidator)
-	if err != nil {
-		logger.Warn("Failed to create WebAuthn service", zap.Error(err))
-		// Continue without WebAuthn - it will be nil
-	}
-	if webauthnSvc != nil {
-		// Use the shared SET audit emitter constructor so security events
-		// (e.g. clone-authenticator warnings) are audited whenever cfg.Audit
-		// is enabled, consistent with WIA/admin-API auditing.
-		webauthnSvc.SetAuditEmitter(audit.NewFromConfig(cfg, logger))
-		webauthnSvc.SetAuditIdentityConfig(cfg.Audit)
-	}
+	webauthnSvc := newWebAuthnServiceForServer(store, cfg, logger, aaguidValidator)
 
 	applyTrustJWTAlgorithms(cfg, logger)
 

@@ -24,6 +24,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/issuermetadata"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/middleware"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
 // audienceWalletBackend is the token audience of this backend's own API.
@@ -417,6 +418,7 @@ func NewEngineProvider(cfg *config.Config, logger *zap.Logger, store storage.Ver
 			AllowHTTP:     cfg.HTTPClient.AllowsPlaintext(),
 			MetadataType:  issuermetadata.MetadataType(cfg.HTTPClient.MetadataType), // validated by Config.Validate and New
 			CacheDisabled: cfg.HTTPClient.MetadataCacheDisabled,
+			Algorithms:    trustJWTAlgorithms(cfg),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("creating issuer metadata resolver: %w", err)
@@ -662,6 +664,7 @@ func NewBackendProvider(cfg *config.Config, logger *zap.Logger, roles []string) 
 			AllowHTTP:     cfg.HTTPClient.AllowsPlaintext(),
 			MetadataType:  issuermetadata.MetadataType(cfg.HTTPClient.MetadataType), // validated by Config.Validate and New
 			CacheDisabled: cfg.HTTPClient.MetadataCacheDisabled,
+			Algorithms:    trustJWTAlgorithms(cfg),
 		})
 		if err != nil {
 			if closeErr := store.Close(); closeErr != nil {
@@ -1392,4 +1395,15 @@ func asJWKSURL(cfg *config.Config) (string, error) {
 		return "", err
 	}
 	return u.JoinPath("auth", ".well-known", "jwks.json").String(), nil
+}
+
+// trustJWTAlgorithms is trust.jwt_algorithms as the Set the issuer metadata
+// resolver verifies signed metadata against. Config.Validate has checked the
+// list; one that does not resolve accepts nothing.
+func trustJWTAlgorithms(cfg *config.Config) *sigalg.Set {
+	set, err := sigalg.SetOrDefault(cfg.Trust.JWTAlgorithms)
+	if err != nil {
+		return &sigalg.Set{}
+	}
+	return &set
 }
