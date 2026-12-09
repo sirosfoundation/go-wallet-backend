@@ -639,17 +639,44 @@ func instanceKeyVerifiedFromRecord(rec *domain.KeyAttestationRecord) *assurance.
 	return b.Build(&n)
 }
 
+// fido2LegacyKeyAlgorithm is the algorithm of every FIDO2 credential key
+// attested before records carried one.
+const fido2LegacyKeyAlgorithm = "ES256"
+
+// fido2KeyAlgorithms is wallet_provider.attestation.fido2_attestation.key_algorithms
+// as a Set. Config.Validate has checked the list; one that does not resolve
+// accepts nothing.
+func fido2KeyAlgorithms(cfg *config.Config) sigalg.Set {
+	set, err := sigalg.SetOrDefault(cfg.WalletProvider.Attestation.FIDO2Attestation.KeyAlgorithms)
+	if err != nil {
+		return sigalg.Set{}
+	}
+	return set
+}
+
 // fido2VerifiedFromRecord renders a verified FIDO2 record as the evidence
 // fido2 slot. Records of other kinds (android_key, app_attest_assertion, ...)
 // are not FIDO2 evidence and yield nil. Presence means the attestation chain
 // was accepted by the FIDO MDS3 registry.
-func fido2VerifiedFromRecord(rec *domain.KeyAttestationRecord) *assurance.Fido2Verified {
+//
+// allowed is the current fido2_attestation.key_algorithms: a record for a key
+// whose algorithm has left the list is no evidence, so narrowing the list
+// withdraws what was stored under the wider one. A record from before the
+// algorithm was recorded is for a P-256 key.
+func fido2VerifiedFromRecord(rec *domain.KeyAttestationRecord, allowed sigalg.Set) *assurance.Fido2Verified {
 	if rec == nil {
 		return nil
 	}
 	n := *rec
 	n.Normalize()
 	if n.Kind != domain.KeyEvidenceFIDO2 {
+		return nil
+	}
+	keyAlg := n.KeyAlgorithm
+	if keyAlg == "" {
+		keyAlg = fido2LegacyKeyAlgorithm
+	}
+	if alg, ok := sigalg.ByName(keyAlg); !ok || !allowed.Has(alg) {
 		return nil
 	}
 	out := &assurance.Fido2Verified{AAGUID: n.AAGUID}
@@ -665,10 +692,10 @@ func fido2VerifiedFromRecord(rec *domain.KeyAttestationRecord) *assurance.Fido2V
 // key (none when there is none: a WIA request itself carries no FIDO2
 // evidence); there are no client claims. This is KEY evidence about the
 // instance key: no shipped rule derives a credential key's KA level from it.
-func wiaFacts(att wiaAttestation) assurance.Facts {
+func wiaFacts(att wiaAttestation, fido2Algs sigalg.Set) assurance.Facts {
 	return assurance.Facts{
 		Platform:    &assurance.PlatformVerified{Source: att.Source, AppID: att.AppID},
-		Fido2:       fido2VerifiedFromRecord(att.KeyEvidence),
+		Fido2:       fido2VerifiedFromRecord(att.KeyEvidence, fido2Algs),
 		InstanceKey: instanceKeyVerifiedFromRecord(att.KeyEvidence),
 	}
 }
@@ -679,7 +706,7 @@ func (s *WIAService) applyAssurance(ctx context.Context, jkt string, att *wiaAtt
 	if s.assessor == nil {
 		return ErrAssuranceUnavailable
 	}
-	out := s.assessor.AssessWIA(ctx, wiaFacts(*att))
+	out := s.assessor.AssessWIA(ctx, wiaFacts(*att, fido2KeyAlgorithms(s.cfg)))
 	for _, err := range out.Errors {
 		s.logger.Warn("assurance decider error treated as deny", zap.Error(err))
 	}

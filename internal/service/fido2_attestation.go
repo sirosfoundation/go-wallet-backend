@@ -229,6 +229,7 @@ func (s *FIDO2AttestationService) VerifyEvidence(ctx context.Context, req *FIDO2
 		WalletInstanceID: req.WalletInstanceID,
 		TenantID:         tenantID,
 		Kind:             domain.KeyEvidenceFIDO2,
+		KeyAlgorithm:     credKey.Alg.Name,
 		Home:             domain.KeyHomeFIDO2Hardware,
 		AAGUID:           aaguid.String(),
 		UV:               attObj.AuthData.Flags.UserVerified() && authDataFlagsAreSigned(attObj.Format),
