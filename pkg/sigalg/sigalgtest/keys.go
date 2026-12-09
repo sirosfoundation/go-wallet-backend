@@ -19,22 +19,10 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
-// hardware hides a software key behind a plain crypto.Signer, the way a
-// PKCS#11 or HSM signer presents itself.
-type hardware struct{ crypto.Signer }
-
-// Hardware wraps signer so that it is not recognised as an in-memory key.
-func Hardware(signer crypto.Signer) crypto.Signer { return hardware{signer} }
-
-// Unwrap returns the key Hardware wrapped.
-func (h hardware) Unwrap() crypto.Signer { return h.Signer }
-
-// GenerateKey returns a fresh signing key for the named algorithm. Keys of
-// algorithms that sign with hardware only are returned wrapped by Hardware.
+// GenerateKey returns a fresh signing key for the named algorithm.
 func GenerateKey(t testing.TB, name string) crypto.Signer {
 	t.Helper()
-	a, ok := sigalg.ByName(name)
-	if !ok {
+	if _, ok := sigalg.ByName(name); !ok {
 		t.Fatalf("unknown algorithm %q", name)
 	}
 	var (
@@ -68,10 +56,42 @@ func GenerateKey(t testing.TB, name string) crypto.Signer {
 	if err != nil {
 		t.Fatalf("generate %s key: %v", name, err)
 	}
-	if !a.SoftwareSigning {
-		return Hardware(key)
-	}
 	return key
+}
+
+// Sign returns the JWS-form signature of input by key, with the key's own
+// algorithm. For an algorithm the service only verifies (Brainpool) the
+// signature is made here with the key directly, standing in for the other
+// party that signs.
+func Sign(t testing.TB, key crypto.Signer, input []byte) []byte {
+	t.Helper()
+	a, ok := sigalg.ForKey(key.Public())
+	if !ok {
+		t.Fatalf("no algorithm for key %T", key.Public())
+	}
+	if a.Signs {
+		sig, err := a.Sign(key, input)
+		if err != nil {
+			t.Fatalf("sign with %s: %v", a.Name, err)
+		}
+		return sig
+	}
+	pub, ok := key.Public().(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("no test signer for %s", a.Name)
+	}
+	hash := map[string]crypto.Hash{"BP384R1": crypto.SHA384, "BP512R1": crypto.SHA512}[a.Name]
+	h := hash.New()
+	h.Write(input)
+	der, err := key.Sign(rand.Reader, h.Sum(nil), hash)
+	if err != nil {
+		t.Fatalf("sign with %s: %v", a.Name, err)
+	}
+	sig, err := sigalg.ECDSADERToRaw(der, (pub.Curve.Params().BitSize+7)/8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig
 }
 
 // AllNames returns the name of every algorithm.
@@ -97,9 +117,5 @@ func SignJWT(t testing.TB, key crypto.Signer, header map[string]any, payload []b
 		t.Fatal(err)
 	}
 	input := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(payload)
-	sig, err := a.Sign(key, []byte(input))
-	if err != nil {
-		t.Fatalf("sign with %s: %v", a.Name, err)
-	}
-	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+	return input + "." + base64.RawURLEncoding.EncodeToString(Sign(t, key, []byte(input)))
 }
