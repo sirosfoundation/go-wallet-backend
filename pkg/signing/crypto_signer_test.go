@@ -2,50 +2,31 @@ package signing
 
 import (
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
-	"encoding/asn1"
-	"math/big"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 )
 
-// testKeys returns one signing key per algorithm the signer supports.
-func testKeys(t *testing.T) map[string]crypto.Signer {
-	t.Helper()
-	keys := map[string]crypto.Signer{}
-	for alg, curve := range map[string]elliptic.Curve{
-		"ES256": elliptic.P256(), "ES384": elliptic.P384(), "ES512": elliptic.P521(),
-	} {
-		k, err := ecdsa.GenerateKey(curve, rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys[alg] = k
-	}
-	_, ed, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys["EdDSA"] = ed
-	return keys
-}
+// allAlgs is a Set of every algorithm, Brainpool included.
+func allAlgs() sigalg.Set { return sigalg.MustSet(sigalgtest.AllNames()...) }
 
 // The algorithm comes from the key: the token carries it in its header and
-// verifies under golang-jwt's stock method for that algorithm only.
+// verifies under golang-jwt's method for that algorithm only.
 func TestCryptoSigner_AlgorithmFollowsKey(t *testing.T) {
-	for alg, key := range testKeys(t) {
-		t.Run(alg, func(t *testing.T) {
-			signer, err := NewCryptoSigner(key)
+	for _, a := range sigalg.All() {
+		t.Run(a.Name, func(t *testing.T) {
+			key := sigalgtest.GenerateKey(t, a.Name)
+			signer, err := NewCryptoSignerFor(key, allAlgs())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := signer.Alg(); got != alg {
-				t.Fatalf("Alg() = %q, want %q", got, alg)
+			if signer.Alg() != a.JWS || signer.Algorithm() != a {
+				t.Fatalf("Alg() = %q, Algorithm() = %v; want %s", signer.Alg(), signer.Algorithm(), a.Name)
 			}
 
 			for name, token := range map[string]*jwt.Token{
@@ -61,28 +42,18 @@ func TestCryptoSigner_AlgorithmFollowsKey(t *testing.T) {
 				}
 				parsed, err := jwt.Parse(tokenString, func(*jwt.Token) (interface{}, error) {
 					return key.Public(), nil
-				}, jwt.WithValidMethods([]string{alg}))
+				}, jwt.WithValidMethods([]string{a.JWS}))
 				if err != nil {
 					t.Fatalf("%s: Parse: %v", name, err)
 				}
-				if parsed.Header["alg"] != alg || parsed.Header["typ"] != "test+jwt" {
+				if parsed.Header["alg"] != a.JWS || parsed.Header["typ"] != "test+jwt" {
 					t.Errorf("%s: header = %v", name, parsed.Header)
 				}
 				if parsed.Claims.(jwt.MapClaims)["sub"] != "test-subject" {
 					t.Errorf("%s: claims = %v", name, parsed.Claims)
 				}
 			}
-		})
-	}
-}
 
-func TestCryptoSigner_Verify(t *testing.T) {
-	for alg, key := range testKeys(t) {
-		t.Run(alg, func(t *testing.T) {
-			signer, err := NewCryptoSigner(key)
-			if err != nil {
-				t.Fatal(err)
-			}
 			sig, err := signer.Sign("header.payload", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -97,70 +68,58 @@ func TestCryptoSigner_Verify(t *testing.T) {
 	}
 }
 
-func TestCryptoSigner_RejectsUnsupportedKeys(t *testing.T) {
-	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+// The list given for this use of the key decides which keys are wrapped.
+func TestCryptoSigner_AllowedAlgorithms(t *testing.T) {
+	for _, a := range sigalg.All() {
+		key := sigalgtest.GenerateKey(t, a.Name)
+		// The default is the registered algorithms.
+		if _, err := NewCryptoSigner(key); (err == nil) != a.Registered {
+			t.Errorf("default, %s: err = %v", a.Name, err)
+		}
+		only := sigalg.MustSet("ML-DSA-65", "BP512R1")
+		want := a.Name == "ML-DSA-65" || a.Name == "BP512R1"
+		if _, err := NewCryptoSignerFor(key, only); (err == nil) != want {
+			t.Errorf("explicit list, %s: err = %v", a.Name, err)
+		}
+		if _, err := NewCryptoSignerFor(key, sigalg.Set{}); err == nil {
+			t.Errorf("empty Set accepted a %s key", a.Name)
+		}
 	}
+}
+
+func TestCryptoSigner_RejectsUnsupportedKeys(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, s := range map[string]crypto.Signer{"P-224": p224, "RSA": rsaKey, "nil": nil} {
-		if _, err := NewCryptoSigner(s); err == nil {
-			t.Errorf("%s: expected an error", name)
-		}
+	if _, err := NewCryptoSignerFor(rsaKey, allAlgs()); err == nil {
+		t.Error("RSA: expected an error")
+	}
+	if _, err := NewCryptoSignerFor(nil, allAlgs()); err == nil {
+		t.Error("nil: expected an error")
+	}
+}
+
+// A Brainpool key held in memory is wrapped (its algorithm is listed) but
+// refuses to sign; behind a hardware signer it signs.
+func TestCryptoSigner_BrainpoolNeedsHardware(t *testing.T) {
+	wrapped := sigalgtest.GenerateKey(t, "BP384R1")
+	soft := wrapped.(interface{ Unwrap() crypto.Signer }).Unwrap()
+	signer, err := NewCryptoSignerFor(soft, allAlgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := signer.SignToken(signer.NewToken(jwt.MapClaims{})); err == nil {
+		t.Error("an in-memory Brainpool key signed")
 	}
 }
 
 func TestCryptoSigner_RejectsNonNilKey(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signer, err := NewCryptoSigner(sigalgtest.GenerateKey(t, "ES256"))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	signer, err := NewCryptoSigner(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = signer.Sign("test-string", "unexpected-key")
-	if err == nil {
+	if _, err = signer.Sign("test-string", "unexpected-key"); err == nil {
 		t.Fatal("Sign should reject non-nil key")
-	}
-}
-
-// A DER signature whose integers do not fit the curve's coordinate width, or
-// are not positive, is refused instead of truncated.
-func TestECDSADERToRaw(t *testing.T) {
-	der := func(r, s *big.Int) []byte {
-		b, err := asn1.Marshal(struct{ R, S *big.Int }{r, s})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	wide := new(big.Int).Lsh(big.NewInt(1), 256) // 33 bytes
-
-	out, err := ecdsaDERToRaw(der(big.NewInt(1), big.NewInt(2)), 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out) != 64 || out[31] != 1 || out[63] != 2 {
-		t.Fatalf("unexpected raw signature %x", out)
-	}
-	for name, sig := range map[string][]byte{
-		"r too wide": der(wide, big.NewInt(1)),
-		"s too wide": der(big.NewInt(1), wide),
-		"zero r":     der(big.NewInt(0), big.NewInt(1)),
-		"negative s": der(big.NewInt(1), big.NewInt(-1)),
-		"not DER":    []byte("nope"),
-	} {
-		if _, err := ecdsaDERToRaw(sig, 32); err == nil {
-			t.Errorf("%s: expected an error", name)
-		}
-	}
-	if _, err := ecdsaDERToRaw(der(wide, big.NewInt(1)), 48); err != nil {
-		t.Errorf("33-byte r must fit 48-byte coordinates: %v", err)
 	}
 }

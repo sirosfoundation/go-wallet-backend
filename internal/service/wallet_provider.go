@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -22,6 +21,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/signing"
 )
 
@@ -103,7 +103,7 @@ func NewWalletProviderService(cfg *config.Config, logger *zap.Logger, instances 
 		} else {
 			svc.signer = km.Signer
 			svc.certChain = km.CertChain
-			jwtSigner, err := signing.NewCryptoSigner(km.Signer)
+			jwtSigner, err := svc.newJWTSigner(km.Signer)
 			if err != nil {
 				svc.logger.Warn("Failed to create JWT signer from PKCS#11 key", zap.Error(err))
 				// Close the underlying signer to release PKCS#11 session
@@ -128,6 +128,21 @@ func NewWalletProviderService(cfg *config.Config, logger *zap.Logger, instances 
 	return svc
 }
 
+// newJWTSigner wraps the wallet provider's signing key. Its algorithm follows
+// the key and must be in wallet_provider.signing_algorithms: this use's own
+// list, separate from the lists for instance keys and attested keys.
+func (s *WalletProviderService) newJWTSigner(key crypto.Signer) (*signing.CryptoSigner, error) {
+	allowed, err := sigalg.SetOrDefault(s.cfg.WalletProvider.SigningAlgorithms)
+	if err != nil {
+		return nil, fmt.Errorf("wallet_provider.signing_algorithms: %w", err)
+	}
+	jwtSigner, err := signing.NewCryptoSignerFor(key, allowed)
+	if err != nil {
+		return nil, fmt.Errorf("wallet provider signing key: %w", err)
+	}
+	return jwtSigner, nil
+}
+
 func (s *WalletProviderService) loadKeys() error {
 	// Load private key
 	keyPEM, err := os.ReadFile(s.cfg.WalletProvider.PrivateKeyPath)
@@ -148,21 +163,25 @@ func (s *WalletProviderService) loadKeys() error {
 		return fmt.Errorf("unexpected PEM block type %q, expected EC PRIVATE KEY or PRIVATE KEY", block.Type)
 	}
 
-	key, err := x509.ParseECPrivateKey(block.Bytes)
-	if err != nil {
-		// Try PKCS8
+	// SEC 1 holds an ECDSA key; PKCS #8 holds a key of any kind the standard
+	// library parses. Which of them may sign is decided by the algorithm
+	// list below, not here.
+	var key crypto.Signer
+	if ecKey, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+		key = ecKey
+	} else {
 		pkcs8Key, err2 := x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err2 != nil {
 			return err
 		}
 		var ok bool
-		key, ok = pkcs8Key.(*ecdsa.PrivateKey)
+		key, ok = pkcs8Key.(crypto.Signer)
 		if !ok {
-			return errors.New("not an ECDSA private key")
+			return fmt.Errorf("private key of type %T cannot sign", pkcs8Key)
 		}
 	}
 
-	jwtSigner, err := signing.NewCryptoSigner(key)
+	jwtSigner, err := s.newJWTSigner(key)
 	if err != nil {
 		return err
 	}

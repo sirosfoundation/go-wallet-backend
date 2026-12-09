@@ -5,9 +5,9 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
 )
 
 // RegisterWalletProviderJWKSRoute registers a bare-root /.well-known/jwks.json
@@ -39,15 +39,16 @@ func RegisterWalletProviderJWKSRoute(router gin.IRoutes, wp *WalletProviderServi
 		return
 	}
 	alg := wp.jwtSigner.Alg()
+	// The key is written by package jwk, which covers every kind of key the
+	// provider can sign with; go-jose knows only some of them.
+	entry, err := jwk.FromPublicKey(pub)
+	if err != nil {
+		return
+	}
+	entry["kid"], entry["alg"], entry["use"] = "wallet-provider", alg, "sig"
 	router.GET("/.well-known/jwks.json", func(c *gin.Context) {
-		jwk := jose.JSONWebKey{
-			Key:       pub,
-			KeyID:     "wallet-provider",
-			Algorithm: alg,
-			Use:       "sig",
-		}
 		c.Header("Cache-Control", "public, max-age=300")
-		c.JSON(http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}})
+		c.JSON(http.StatusOK, gin.H{"keys": []map[string]interface{}{entry}})
 	})
 
 	// The RFC 8414 metadata specifically advertises JWKS-based trust

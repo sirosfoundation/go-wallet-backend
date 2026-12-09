@@ -1461,6 +1461,16 @@ type WalletProviderConfig struct {
 	// PKCS11 enables HSM-backed signing (takes precedence over file-based key)
 	PKCS11 *PKCS11SigningConfig `yaml:"pkcs11,omitempty" envconfig:"PKCS11"`
 
+	// SigningAlgorithms lists the signature algorithms the wallet provider's
+	// own key may sign with (WIAs, key attestations, status lists). The
+	// algorithm follows the key; a key whose algorithm is not listed is
+	// refused at startup. Names as for wallet_provider.wia.pop_algorithms.
+	// Empty means every algorithm with an IANA-registered JWS name. The
+	// Brainpool algorithms sign with a PKCS#11 key only. This list covers the
+	// provider's key only: instance keys and attested keys have their own
+	// lists.
+	SigningAlgorithms []string `yaml:"signing_algorithms" envconfig:"SIGNING_ALGORITHMS"`
+
 	// WIA (Wallet Instance Attestation) configuration
 	WIA WIAConfig `yaml:"wia" envconfig:"WIA"`
 
@@ -3345,6 +3355,7 @@ func cloneDefaultTransport() *http.Transport {
 func (c *Config) signatureAlgorithmLists() map[string][]string {
 	return map[string][]string{
 		"wallet_provider.wia.pop_algorithms": c.WalletProvider.WIA.PopAlgorithms,
+		"wallet_provider.signing_algorithms": c.WalletProvider.SigningAlgorithms,
 		"trust.jwt_algorithms":               c.Trust.JWTAlgorithms,
 	}
 }

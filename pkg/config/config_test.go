@@ -3704,6 +3704,7 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 	}
 	for key, set := range map[string]func(*Config, []string){
 		"wallet_provider.wia.pop_algorithms": func(c *Config, v []string) { c.WalletProvider.WIA.PopAlgorithms = v },
+		"wallet_provider.signing_algorithms": func(c *Config, v []string) { c.WalletProvider.SigningAlgorithms = v },
 		"trust.jwt_algorithms":               func(c *Config, v []string) { c.Trust.JWTAlgorithms = v },
 	} {
 		for _, bad := range [][]string{{"ES256", "ES999"}, {"ES256", "ES256"}, {"EdDSA"}} {
@@ -3716,7 +3717,7 @@ func TestValidateSignatureAlgorithms(t *testing.T) {
 		}
 	}
 	// Every list is covered by validation.
-	if got := len((&Config{}).signatureAlgorithmLists()); got != 2 {
+	if got := len((&Config{}).signatureAlgorithmLists()); got != 3 {
 		t.Errorf("signatureAlgorithmLists has %d entries", got)
 	}
 }
