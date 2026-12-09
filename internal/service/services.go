@@ -11,6 +11,8 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/audit"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
 )
 
 // Services aggregates all application services
@@ -70,6 +72,13 @@ func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *S
 		webauthnSvc.SetAuditEmitter(audit.NewFromConfig(cfg, logger))
 		webauthnSvc.SetAuditIdentityConfig(cfg.Audit)
 	}
+
+	// Config.Validate has checked the list; an unusable one accepts nothing.
+	trustAlgs, err := sigalg.SetOrDefault(cfg.Trust.JWTAlgorithms)
+	if err != nil {
+		logger.Error("trust.jwt_algorithms is invalid; no JWT signature will be accepted", zap.Error(err))
+	}
+	trust.SetJWTAlgorithms(trustAlgs)
 
 	wpSvc := NewWalletProviderService(cfg, logger, store.WalletInstances(), store.KeyAttestations())
 	fido2Svc := NewFIDO2AttestationService(cfg, store.WalletInstances(), store.KeyAttestations(), engine.NewTrustService(cfg, logger), logger)

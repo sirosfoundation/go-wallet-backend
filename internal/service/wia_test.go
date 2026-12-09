@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -21,6 +23,8 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	jwkpkg "github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/signing"
 )
 
@@ -1340,6 +1344,219 @@ func TestWSCDTypeFromKeyHome(t *testing.T) {
 	for home, want := range cases {
 		if got := wscdTypeFromKeyHome(home); got != want {
 			t.Errorf("%q: got %q want %q", home, got, want)
+		}
+	}
+}
+
+// popForKey builds a WIA-PoP for key under alg. The signature is produced
+// directly, so alg need not be the one bound to the key's curve.
+func popForKey(t *testing.T, key *ecdsa.PrivateKey, alg, nonce string) string {
+	t.Helper()
+	size := (key.Curve.Params().BitSize + 7) / 8
+	header, err := json.Marshal(map[string]interface{}{
+		"alg": alg,
+		"typ": "oauth-client-attestation-pop+jwt",
+		"jwk": map[string]interface{}{
+			"kty": "EC",
+			"crv": jwkpkg.NameForCurve(key.Curve),
+			"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, size))),
+			"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, size))),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	payload, err := json.Marshal(map[string]interface{}{
+		"iss":   "urn:wallet:instance:test-123",
+		"iat":   now.Unix(),
+		"exp":   now.Add(5 * time.Minute).Unix(),
+		"nonce": nonce,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	method, ok := jwt.GetSigningMethod(alg).(*jwt.SigningMethodECDSA)
+	if !ok {
+		t.Fatalf("%s is not an ECDSA method", alg)
+	}
+	h := method.Hash.New()
+	h.Write([]byte(input))
+	r, s, err := ecdsa.Sign(rand.Reader, key, h.Sum(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 2*method.KeySize)
+	r.FillBytes(sig[:method.KeySize])
+	s.FillBytes(sig[method.KeySize:])
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+// A wallet instance key on P-384 proves possession with ES384, and the WIA is
+// bound to that key.
+func TestGenerateWIA_ES384Pop(t *testing.T) {
+	svc, _ := newTestWIAService(t)
+	challenge, _, err := svc.CreateChallenge(context.Background(), domain.DefaultTenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wia, err := svc.GenerateWIA(context.Background(), domain.DefaultTenantID, nil, &WIARequest{
+		Pop: popForKey(t, key, "ES384", challenge), Challenge: challenge,
+	})
+	if err != nil {
+		t.Fatalf("GenerateWIA: %v", err)
+	}
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(wia, claims); err != nil {
+		t.Fatal(err)
+	}
+	cnf, _ := claims["cnf"].(map[string]interface{})
+	cnfJWK, _ := cnf["jwk"].(map[string]interface{})
+	got, err := jwkpkg.ParseECPublicKey(cnfJWK)
+	if err != nil {
+		t.Fatalf("cnf.jwk: %v", err)
+	}
+	if !got.Equal(&key.PublicKey) {
+		t.Fatal("WIA cnf.jwk is not the P-384 instance key")
+	}
+}
+
+// The PoP algorithm must be the one bound to the key's curve.
+func TestGenerateWIA_PopAlgMustMatchKeyCurve(t *testing.T) {
+	for name, tc := range map[string]struct {
+		curve elliptic.Curve
+		alg   string
+	}{
+		"ES384 over P-256": {elliptic.P256(), "ES384"},
+		"ES512 over P-384": {elliptic.P384(), "ES512"},
+		"ES512 over P-256": {elliptic.P256(), "ES512"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newTestWIAService(t)
+			challenge, _, err := svc.CreateChallenge(context.Background(), domain.DefaultTenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = svc.GenerateWIA(context.Background(), domain.DefaultTenantID, nil, &WIARequest{
+				Pop: popForKey(t, key, tc.alg, challenge), Challenge: challenge,
+			})
+			if !errors.Is(err, ErrWIAPopInvalid) {
+				t.Fatalf("expected ErrWIAPopInvalid, got %v", err)
+			}
+		})
+	}
+}
+
+// popWithKey builds a WIA-PoP signed by key with the key's own algorithm. alg,
+// when not empty, replaces the header value.
+func popWithKey(t *testing.T, key crypto.Signer, alg, nonce string) string {
+	t.Helper()
+	jwkMap, err := jwkpkg.FromPublicKey(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := map[string]any{"typ": "oauth-client-attestation-pop+jwt", "jwk": jwkMap}
+	if alg != "" {
+		header["alg"] = alg
+	}
+	now := time.Now()
+	payload, err := json.Marshal(map[string]interface{}{
+		"iss": "urn:wallet:instance:test-123", "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "nonce": nonce,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sigalgtest.SignJWT(t, key, header, payload)
+}
+
+// wiaForKey asks svc for a WIA for a fresh key of the named algorithm.
+func wiaForKey(t *testing.T, svc *WIAService, name, alg string) (crypto.Signer, string, error) {
+	t.Helper()
+	challenge, _, err := svc.CreateChallenge(context.Background(), domain.DefaultTenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := sigalgtest.GenerateKey(t, name)
+	wia, err := svc.GenerateWIA(context.Background(), domain.DefaultTenantID, nil, &WIARequest{
+		Pop: popWithKey(t, key, alg, challenge), Challenge: challenge,
+	})
+	return key, wia, err
+}
+
+// With wallet_provider.wia.pop_algorithms unset, an instance key of every
+// registered algorithm gets a WIA bound to it, and a Brainpool key does not.
+func TestGenerateWIA_PopAlgorithms_Default(t *testing.T) {
+	svc, _ := newTestWIAService(t)
+	for _, a := range sigalg.All() {
+		t.Run(a.Name, func(t *testing.T) {
+			key, wia, err := wiaForKey(t, svc, a.Name, "")
+			if !a.Registered {
+				if !errors.Is(err, ErrWIAPopInvalid) {
+					t.Fatalf("expected ErrWIAPopInvalid, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GenerateWIA: %v", err)
+			}
+			claims := jwt.MapClaims{}
+			if _, _, err := jwt.NewParser().ParseUnverified(wia, claims); err != nil {
+				t.Fatal(err)
+			}
+			cnf, _ := claims["cnf"].(map[string]interface{})
+			cnfJWK, _ := cnf["jwk"].(map[string]interface{})
+			got, err := jwkpkg.ParsePublicKey(cnfJWK)
+			if err != nil {
+				t.Fatalf("cnf.jwk: %v", err)
+			}
+			if !got.(interface{ Equal(crypto.PublicKey) bool }).Equal(key.Public()) {
+				t.Fatal("WIA cnf.jwk is not the instance key")
+			}
+		})
+	}
+}
+
+// The list is this use's own: it admits exactly what it names, Brainpool
+// included once named.
+func TestGenerateWIA_PopAlgorithms_Configured(t *testing.T) {
+	svc, _ := newTestWIAService(t)
+	svc.cfg.WalletProvider.WIA.PopAlgorithms = []string{"ES256", "ML-DSA-44", "BP384R1"}
+	for _, a := range sigalg.All() {
+		want := a.Name == "ES256" || a.Name == "ML-DSA-44" || a.Name == "BP384R1"
+		if _, _, err := wiaForKey(t, svc, a.Name, ""); (err == nil) != want {
+			t.Errorf("%s: err = %v, want accepted=%v", a.Name, err, want)
+		}
+	}
+	// A list that Config.Validate would refuse accepts nothing.
+	svc.cfg.WalletProvider.WIA.PopAlgorithms = []string{"ES256", "nope"}
+	if _, _, err := wiaForKey(t, svc, "ES256", ""); !errors.Is(err, ErrWIAPopInvalid) {
+		t.Errorf("invalid list: err = %v", err)
+	}
+}
+
+// A PoP whose header names another algorithm than its key's own is refused.
+func TestGenerateWIA_PopAlgMustBeTheKeysOwn(t *testing.T) {
+	svc, _ := newTestWIAService(t)
+	for _, tc := range []struct{ key, alg string }{
+		{"Ed448", "EdDSA"}, {"Ed25519", "Ed448"}, {"ML-DSA-44", "ML-DSA-87"}, {"ML-DSA-65", "ES256"}, {"ES256", "ML-DSA-44"},
+	} {
+		if _, _, err := wiaForKey(t, svc, tc.key, tc.alg); !errors.Is(err, ErrWIAPopInvalid) {
+			t.Errorf("%s key under alg %s: err = %v", tc.key, tc.alg, err)
+		}
+	}
+	// Ed25519 is accepted under both of its names.
+	for _, alg := range []string{"EdDSA", "Ed25519"} {
+		if _, _, err := wiaForKey(t, svc, "Ed25519", alg); err != nil {
+			t.Errorf("Ed25519 under %s: %v", alg, err)
 		}
 	}
 }

@@ -3689,3 +3689,34 @@ func TestAndroidKeyAttestationConfig_ValidateEnforcement(t *testing.T) {
 		t.Fatal("Config.Validate accepted reject with nothing pinned")
 	}
 }
+
+// Each per-use list of signature algorithms is validated on its own, and an
+// unknown or repeated name is refused with the key it came from.
+func TestValidateSignatureAlgorithms(t *testing.T) {
+	c := &Config{}
+	if err := c.validateSignatureAlgorithms(); err != nil {
+		t.Fatalf("unset lists: %v", err)
+	}
+	c.WalletProvider.WIA.PopAlgorithms = []string{"ES256", "ML-DSA-65", "BP384R1"}
+	c.Trust.JWTAlgorithms = []string{"ES256", "Ed448"}
+	if err := c.validateSignatureAlgorithms(); err != nil {
+		t.Fatalf("valid lists: %v", err)
+	}
+	for key, set := range map[string]func(*Config, []string){
+		"wallet_provider.wia.pop_algorithms": func(c *Config, v []string) { c.WalletProvider.WIA.PopAlgorithms = v },
+		"trust.jwt_algorithms":               func(c *Config, v []string) { c.Trust.JWTAlgorithms = v },
+	} {
+		for _, bad := range [][]string{{"ES256", "ES999"}, {"ES256", "ES256"}, {"EdDSA"}} {
+			c := &Config{}
+			set(c, bad)
+			err := c.validateSignatureAlgorithms()
+			if err == nil || !strings.Contains(err.Error(), key) {
+				t.Errorf("%s = %v: err = %v", key, bad, err)
+			}
+		}
+	}
+	// Every list is covered by validation.
+	if got := len((&Config{}).signatureAlgorithmLists()); got != 2 {
+		t.Errorf("signatureAlgorithmLists has %d entries", got)
+	}
+}

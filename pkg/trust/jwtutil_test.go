@@ -4,12 +4,18 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	jwkutil "github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 )
 
 func TestExtractKeyMaterialFromJWT(t *testing.T) {
@@ -799,5 +805,190 @@ func TestDecodeX5CCert(t *testing.T) {
 	}
 	if !errors.Is(err, stdErr) || !errors.Is(err, urlErr) {
 		t.Fatalf("error %q must carry both decode failures", err)
+	}
+}
+
+// crossCurveJWT returns a JWT whose header claims ES384 while the signature is
+// by a P-256 key: r and s are padded to ES384's 96 bytes and cover the SHA-384
+// digest, so a verifier that takes only the hash from alg accepts it.
+func crossCurveJWT(t *testing.T, key *ecdsa.PrivateKey, header map[string]any) string {
+	t.Helper()
+	header["alg"] = "ES384"
+	hb, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := base64.RawURLEncoding.EncodeToString(hb) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"test"}`))
+	digest := sha512.Sum384([]byte(input))
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 96)
+	r.FillBytes(sig[:48])
+	s.FillBytes(sig[48:])
+	// Without the curve check this is a valid ES384 signature to golang-jwt.
+	if err := jwt.SigningMethodES384.Verify(input, sig, &key.PublicKey); err != nil {
+		t.Fatalf("fixture is not accepted by the bare signing method: %v", err)
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func ecTestJWK(k *ecdsa.PublicKey, crv string) map[string]any {
+	size := (k.Curve.Params().BitSize + 7) / 8
+	return map[string]any{
+		"kty": "EC",
+		"crv": crv,
+		"x":   base64.RawURLEncoding.EncodeToString(k.X.FillBytes(make([]byte, size))),
+		"y":   base64.RawURLEncoding.EncodeToString(k.Y.FillBytes(make([]byte, size))),
+	}
+}
+
+// The algorithm in the header must be the one bound to the key's curve.
+func TestVerifyJWT_AlgMustMatchKeyCurve(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwkMap := ecTestJWK(&p256.PublicKey, "P-256")
+
+	t.Run("embedded key", func(t *testing.T) {
+		tok := crossCurveJWT(t, p256, map[string]any{"jwk": jwkMap})
+		if _, err := VerifyJWTWithEmbeddedKey(tok); err == nil {
+			t.Fatal("ES384 over a P-256 key was accepted")
+		}
+	})
+	t.Run("resolved keys", func(t *testing.T) {
+		tok := crossCurveJWT(t, p256, map[string]any{})
+		if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{map[string]interface{}(jwkMap)}); err == nil {
+			t.Fatal("ES384 over a P-256 key was accepted")
+		}
+	})
+	t.Run("resolved keys by kid", func(t *testing.T) {
+		withKid := ecTestJWK(&p256.PublicKey, "P-256")
+		withKid["kid"] = "k1"
+		tok := crossCurveJWT(t, p256, map[string]any{"kid": "k1"})
+		if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{map[string]interface{}(withKid)}); err == nil {
+			t.Fatal("ES384 over a P-256 key was accepted")
+		}
+	})
+}
+
+// ES384 with a P-384 key verifies on both paths.
+func TestVerifyJWT_ES384(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwkMap := ecTestJWK(&p384.PublicKey, "P-384")
+	token := jwt.NewWithClaims(jwt.SigningMethodES384, jwt.MapClaims{"sub": "test"})
+	token.Header["jwk"] = jwkMap
+	tok, err := token.SignedString(p384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyJWTWithEmbeddedKey(tok); err != nil {
+		t.Fatalf("embedded key: %v", err)
+	}
+	if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{map[string]interface{}(jwkMap)}); err != nil {
+		t.Fatalf("resolved keys: %v", err)
+	}
+}
+
+// ecJWKToPublicKey parses an EC JWK the way jwkToPublicKey does.
+func ecJWKToPublicKey(jwk map[string]any) (*ecdsa.PublicKey, error) {
+	if _, ok := jwk["kty"]; !ok {
+		jwk["kty"] = "EC"
+	}
+	key, err := jwkToPublicKey(jwk)
+	if err != nil {
+		return nil, err
+	}
+	return key.(*ecdsa.PublicKey), nil
+}
+
+// Every algorithm in the accepted Set verifies on both paths with its own
+// kind of key; Brainpool is refused until trust.jwt_algorithms names it.
+func TestVerifyJWT_EveryAlgorithm(t *testing.T) {
+	t.Cleanup(func() { SetJWTAlgorithms(sigalg.DefaultSet()) })
+	verify := func(t *testing.T, name string) error {
+		t.Helper()
+		key := sigalgtest.GenerateKey(t, name)
+		jwkMap, err := jwkutil.FromPublicKey(key.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok := sigalgtest.SignJWT(t, key, map[string]any{"jwk": jwkMap}, []byte(`{"sub":"test"}`))
+		_, embeddedErr := VerifyJWTWithEmbeddedKey(tok)
+		_, resolvedErr := VerifyJWTWithResolvedKeys(tok, []interface{}{jwkMap})
+		if (embeddedErr == nil) != (resolvedErr == nil) {
+			t.Fatalf("%s: paths disagree: embedded %v, resolved %v", name, embeddedErr, resolvedErr)
+		}
+		return embeddedErr
+	}
+
+	SetJWTAlgorithms(sigalg.DefaultSet())
+	for _, a := range sigalg.All() {
+		if err := verify(t, a.Name); (err == nil) != a.Registered {
+			t.Errorf("default set, %s: err = %v", a.Name, err)
+		}
+	}
+
+	SetJWTAlgorithms(sigalg.MustSet("ML-DSA-65", "BP384R1"))
+	for _, a := range sigalg.All() {
+		want := a.Name == "ML-DSA-65" || a.Name == "BP384R1"
+		if err := verify(t, a.Name); (err == nil) != want {
+			t.Errorf("explicit set, %s: err = %v", a.Name, err)
+		}
+	}
+}
+
+// A header that names another algorithm than the key's own is refused,
+// whatever the kind of key.
+func TestVerifyJWT_AlgMustBeTheKeysOwn(t *testing.T) {
+	for _, tc := range []struct{ key, alg string }{
+		{"Ed448", "EdDSA"}, {"Ed25519", "Ed448"}, {"ML-DSA-44", "ML-DSA-65"},
+		{"ML-DSA-87", "ES256"}, {"ES256", "ML-DSA-44"}, {"ES384", "none"}, {"ES256", "HS256"},
+	} {
+		key := sigalgtest.GenerateKey(t, tc.key)
+		jwkMap, err := jwkutil.FromPublicKey(key.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok := sigalgtest.SignJWT(t, key, map[string]any{"alg": tc.alg, "jwk": jwkMap}, []byte(`{}`))
+		if _, err := VerifyJWTWithEmbeddedKey(tok); err == nil {
+			t.Errorf("%s key under alg %s was accepted", tc.key, tc.alg)
+		}
+	}
+}
+
+// RSA keys keep verifying under the RSA algorithms and nothing else.
+func TestVerifyJWT_RSA(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwkMap := map[string]interface{}{
+		"kty": "RSA",
+		"n":   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		"e":   "AQAB",
+	}
+	for _, method := range []jwt.SigningMethod{jwt.SigningMethodRS256, jwt.SigningMethodPS256} {
+		tok, err := jwt.NewWithClaims(method, jwt.MapClaims{"sub": "test"}).SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyJWTWithResolvedKeys(tok, []interface{}{jwkMap}); err != nil {
+			t.Errorf("%s: %v", method.Alg(), err)
+		}
+	}
+	// An HMAC "signature" keyed with the public modulus is not accepted.
+	hs, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": "test"}).SignedString(key.N.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyJWTWithResolvedKeys(hs, []interface{}{jwkMap}); err == nil {
+		t.Error("HS256 was accepted for an RSA key")
 	}
 }

@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -192,7 +192,7 @@ type InstanceKeyEvidenceInput struct {
 	Payload json.RawMessage
 	// PoPKey is the validated WIA-PoP public key: the key the evidence must
 	// be about.
-	PoPKey *ecdsa.PublicKey
+	PoPKey crypto.PublicKey
 	// Thumbprint is the RFC 7638 JWK thumbprint of PoPKey (the instance id).
 	Thumbprint string
 	// TenantID is the authenticated tenant of the request.
@@ -280,7 +280,7 @@ func truncateForError(v string) string {
 // stores a resulting record under the instance key's thumbprint (the store
 // refuses to replace stronger evidence with weaker). It returns the record the
 // submission produced, nil when it named no home.
-func (s *WIAService) verifyKeyAttestation(ctx context.Context, v InstanceKeyEvidenceVerifier, ka *KeyAttestation, tenantID domain.TenantID, userID, jkt string, pop *ecdsa.PublicKey, challenge string) (*domain.KeyAttestationRecord, error) {
+func (s *WIAService) verifyKeyAttestation(ctx context.Context, v InstanceKeyEvidenceVerifier, ka *KeyAttestation, tenantID domain.TenantID, userID, jkt string, pop crypto.PublicKey, challenge string) (*domain.KeyAttestationRecord, error) {
 	now := time.Now().UTC()
 	res, err := v.Verify(ctx, &InstanceKeyEvidenceInput{
 		Payload:      ka.Raw,
