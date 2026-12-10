@@ -27,7 +27,7 @@ Most endpoints require an access token issued by the Authorization Server in the
 Authorization: Bearer <token>
 ```
 
-Access tokens are short-lived, asymmetrically signed (ES256/ES384/EdDSA) JWTs. A client obtains one
+Access tokens are short-lived, asymmetrically signed JWTs (ES256, ES384, ES512, EdDSA or ML-DSA, after the authorization server's key). A client obtains one
 by authenticating with a passkey (or OIDC) in **session mode** and then calling the token endpoint:
 
 1. `POST /auth/passkey/login/begin` and `POST /auth/passkey/login/finish` (registration:

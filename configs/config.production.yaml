@@ -89,7 +89,7 @@ jwt:
 # Authorization Server: AS-issued session tokens are the only authentication
 # mechanism (the legacy HMAC token flow was removed; remove any as.legacy.*,
 # jwt.expiry_hours and jwt.refresh_days from older configs). A signing key is
-# required: an ECDSA P-256/P-384 or Ed25519 PEM key, or an HSM key
+# required: an ECDSA P-256/P-384/P-521, Ed25519 or ML-DSA PEM key, or an HSM key
 # (as.signing_key_pkcs11).
 as:
   enabled: true

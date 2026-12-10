@@ -211,7 +211,7 @@ WALLET_STORAGE_MONGODB_URI=mongodb://cluster:27017
 ### Authentication
 
 1. **WebAuthn**: Hardware security keys
-2. **AS session tokens**: cookie-bound AS session + short-lived ES256/ES384/EdDSA access tokens from `/auth/token` (the legacy HMAC token flow was removed, see [new-as.md](new-as.md#removal-of-the-legacy-as))
+2. **AS session tokens**: cookie-bound AS session + short-lived asymmetrically signed access tokens from `/auth/token` (the legacy HMAC token flow was removed, see [new-as.md](new-as.md#removal-of-the-legacy-as))
 
 ### Authorization
 

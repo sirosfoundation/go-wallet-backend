@@ -479,7 +479,7 @@ az container create \
 
 ### Authorization Server (required) and the removed legacy AS
 
-AS-issued session tokens (ES256/ES384/EdDSA, validated through the AS JWKS) are
+AS-issued session tokens (ES256, ES384, ES512, EdDSA or ML-DSA, validated through the AS JWKS) are
 the **only** authentication mechanism: the legacy HMAC token path (HS256
 `appToken`, `/user/*-webauthn-*`, refresh tokens) was removed. See
 [new-as.md](new-as.md#removal-of-the-legacy-as) for the full migration note.

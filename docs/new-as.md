@@ -237,7 +237,7 @@ Session mode is the only mode:
 - Clients authenticate with `POST /auth/passkey/{register,login}/{begin,finish}`
   (or `/auth/oidc/*`) and **must** send `X-Token-Mode: session`. The AS sets the
   `__Host-session` cookie; the body carries no token.
-- Clients obtain short-lived, asymmetrically signed (ES256/ES384/EdDSA) access
+- Clients obtain short-lived, asymmetrically signed (ES256, ES384, ES512, EdDSA or ML-DSA) access
   tokens from `POST /auth/token` and send those as the Bearer credential.
   Validators fetch the keys from the AS JWKS.
 - Logout is `DELETE /auth/session` (and `POST /user/session/logout` for the
@@ -335,7 +335,7 @@ token type.
 
 ### HSM-backed signing key
 
-`as.signing_key_pkcs11` (`module_path`, `slot_id`, `key_label`, `pin` or `pin_path`, `pool_size`) uses the existing PKCS#11 signer and needs a binary built with `-tags pkcs11`; it is mutually exclusive with `as.signing_key_path`, is never inherited from the wallet provider, and supports ECDSA P-256/P-384 keys only (RSA is rejected because the AS signs access tokens only with ES256, ES384 or EdDSA, an AS-key restriction rather than a signer limitation; Ed25519 is unavailable over PKCS#11 because the PKCS#11 pool cannot handle `CKK_EC_EDWARDS` keys, so use `as.signing_key_path` for Ed25519). `kid` is the JWK thumbprint, as for file keys. Rotation is operational: re-issue and restart.
+`as.signing_key_pkcs11` (`module_path`, `slot_id`, `key_label`, `pin` or `pin_path`, `pool_size`) uses the existing PKCS#11 signer and needs a binary built with `-tags pkcs11`; it is mutually exclusive with `as.signing_key_path`, is never inherited from the wallet provider, and supports ECDSA P-256/P-384 keys only (RSA is rejected because the AS signs access tokens only with ES256, ES384, ES512, EdDSA or ML-DSA, an AS-key restriction rather than a signer limitation; Ed25519 is unavailable over PKCS#11 because the PKCS#11 pool cannot handle `CKK_EC_EDWARDS` keys, so use `as.signing_key_path` for Ed25519). `kid` is the JWK thumbprint, as for file keys. Rotation is operational: re-issue and restart.
 
 #### Docker images and trying it locally
 
@@ -575,7 +575,7 @@ The validator implements the dual-mode logic:
 1. Extract Bearer token from `Authorization` header
 2. Parse JWT header (without verifying) to determine token type:
    - `alg: HS256` → legacy path: validate with HMAC secret (if `Legacy.Enabled`)
-   - `alg: ES256/EdDSA` + `kid` present → new-style path: validate with JWKS
+   - an asymmetric `alg` (ES256, ES384, ES512, EdDSA, ML-DSA) + `kid` present → new-style path: validate with JWKS
 3. Verify signature, `exp`, `nbf`, `iss`, `aud`
 4. If revocation checker configured, check `jti`
 5. Extract claims into `Result`
