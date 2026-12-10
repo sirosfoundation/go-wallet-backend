@@ -168,13 +168,10 @@ read what it relays (OID4VCI section 13.4 covers this setup). The honest-but-cur
 
 ## Transports
 
-The legacy WebSocket protocol ([websocket-protocol-spec.md](websocket-protocol-spec.md))
-and WMP carry the same fields. The WMP adapter copies `SignRequestParams` into
-go-wmp's `openid4x.SignSubFlowParams` field by field, so `response_encryption`
-and `state` must be added there, in the go-wmp `openid4x` profile and in the
-WMP spec (extension registry and extension rules); a field missing from that
-copy is silently dropped. The sign result is decoded from JSON as is, so
-`response_jwe` needs no copy.
+This repository carries these fields over the legacy WebSocket protocol
+([websocket-protocol-spec.md](websocket-protocol-spec.md)). WMP is served by
+[siros-wallet-core](https://github.com/sirosfoundation/siros-wallet-core),
+which follows the WMP `openid4x` profile.
 
 ## Residuals
 

@@ -574,7 +574,7 @@ beginning `org.siros.psc_conflict:` (it already holds a different commitment for
 the subject; nothing was issued), the engine sends a `flow_error` with code
 `PSC_CONFLICT`, step `requesting_credential`, and `error.message` set to the
 issuer's text (control characters removed, at most 512 bytes), and does not
-retry. The flow-error path is shared by every transport (WebSocket and WMP).
+retry.
 
 #### Client Authentication (Signing)
 
@@ -863,8 +863,7 @@ response in clear. Every key lives in the client.
 
 What the engine still sees: the proof JWTs (holder public key), DPoP traffic, the issuer metadata, timing and
 sizes, and `credential_count`/`transaction_id`/`interval`. It never sees a
-credential, auxiliary data or the response plaintext when the issuer encrypts. The same
-messages are carried by the WMP sign sub-flow (go-wallet-backend#163) once its translation copies the new fields.
+credential, auxiliary data or the response plaintext when the issuer encrypts.
 
 Engine-side handling of the superseded `org.siros.secret_seed` and
 `org.siros.holder_commitments` advertisements (dropping malformed ones when
