@@ -4,6 +4,16 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.26.2:start -->
+## [v0.26.2] - 2026-12-10
+
+### Fixed
+- Engine now only sends client attestation to authorization servers that explicitly support it, preventing errors when connecting to servers without attestation capabilities (#608)
+
+### Changed
+- Updated go-trust dependency to v0.34.0 (#609)
+<!-- release-notes:v0.26.2:end -->
+
 <!-- release-notes:v0.26.1:start -->
 ## [v0.26.1] - 2026-12-10
 
