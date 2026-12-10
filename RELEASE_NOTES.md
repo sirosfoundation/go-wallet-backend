@@ -8,10 +8,10 @@
 ## [v0.26.2] - 2026-12-10
 
 ### Fixed
-- Engine now only sends client attestation to authorization servers that explicitly support it, preventing errors when connecting to servers without attestation capabilities (#608)
+- The OID4VCI engine leaves client attestation off the token and pushed authorization requests when the authorization server metadata lists its client authentication methods (`token_endpoint_auth_methods_supported`) without `attest_jwt_client_auth`. A server that does not declare the list still receives the attestation. (#595, #608)
 
 ### Changed
-- Updated go-trust dependency to v0.34.0 (#609)
+- go-trust v0.34.0, with g119612 v0.8.7. (#609)
 <!-- release-notes:v0.26.2:end -->
 
 <!-- release-notes:v0.26.1:start -->
