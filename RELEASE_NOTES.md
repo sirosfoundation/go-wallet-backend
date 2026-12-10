@@ -4,6 +4,16 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.26.2:start -->
+## [v0.26.2] - 2026-12-10
+
+### Fixed
+- The OID4VCI engine leaves client attestation off the token and pushed authorization requests when the authorization server metadata lists its client authentication methods (`token_endpoint_auth_methods_supported`) without `attest_jwt_client_auth`. A server that does not declare the list still receives the attestation. (#595, #608)
+
+### Changed
+- go-trust v0.34.0, with g119612 v0.8.7. (#609)
+<!-- release-notes:v0.26.2:end -->
+
 <!-- release-notes:v0.26.1:start -->
 ## [v0.26.1] - 2026-12-10
 
