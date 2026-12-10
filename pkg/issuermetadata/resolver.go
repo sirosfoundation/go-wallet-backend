@@ -88,12 +88,17 @@ func parseSignedJWT(s string, accepted sigalg.Set) (*signedJWT, error) {
 		Typ  string          `json:"typ"`
 		X5C  []string        `json:"x5c"`
 		Crit json.RawMessage `json:"crit"`
+		B64  *bool           `json:"b64"`
 	}
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return nil, fmt.Errorf("parsing protected header: %w", err)
 	}
 	if header.Crit != nil {
 		return nil, errors.New("critical header parameters are not supported")
+	}
+	// RFC 7797 section 7: a JWT does not use the unencoded payload option.
+	if header.B64 != nil && !*header.B64 {
+		return nil, errors.New("the unencoded payload option (b64) is not supported")
 	}
 	if !slices.Contains(rsaAlgorithms, header.Alg) && !slices.Contains(accepted.JWSNames(), header.Alg) {
 		return nil, fmt.Errorf("signature algorithm %q is not accepted", header.Alg)
@@ -756,12 +761,12 @@ func (r *Resolver) validateSignedMetadata(ctx context.Context, issuerURL string,
 	// reads is passed over.
 	var verifiedKey map[string]interface{}
 	for _, candidate := range candidates {
-		pubKey, keyErr := publishedPublicKey(candidate)
+		pubKey, publicJWK, keyErr := publishedPublicKey(candidate)
 		if keyErr != nil {
 			continue
 		}
 		if r.verify(jws, pubKey) == nil {
-			verifiedKey = publicMembers(candidate)
+			verifiedKey = publicJWK
 			break
 		}
 	}
@@ -809,41 +814,101 @@ func (r *Resolver) verify(jws *signedJWT, key crypto.PublicKey) error {
 	return nil
 }
 
-// publishedPublicKey reads the public key of one JWK Set entry: an RSA key
-// through go-jose, every other key type through pkg/jwk.
-func publishedPublicKey(entry map[string]interface{}) (crypto.PublicKey, error) {
-	if kty, _ := entry["kty"].(string); kty != "RSA" {
-		return jwk.ParsePublishedPublicKey(entry)
+// publishedPublicKey reads one JWK Set entry: its public key, and the public
+// JWK submitted for trust evaluation when the key verifies. An RSA key is
+// read and written by go-jose, every other key type by pkg/jwk, so the JWK
+// carries the key in its canonical encoding whatever the entry's own was. An
+// "x5c" member is kept only when its leaf certificate carries the same key
+// (RFC 7517 section 4.7); an entry where it does not is refused, so a chain
+// never vouches for a key that is not its leaf's.
+func publishedPublicKey(entry map[string]interface{}) (crypto.PublicKey, map[string]interface{}, error) {
+	if kty, _ := entry["kty"].(string); kty == "RSA" {
+		return publishedRSAKey(entry)
 	}
-	b, err := json.Marshal(entry)
+	pub, err := jwk.ParsePublishedPublicKey(entry)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var key jose.JSONWebKey
-	if err := json.Unmarshal(b, &key); err != nil {
-		return nil, err
+	if err := x5cLeafMatches(entry["x5c"], pub); err != nil {
+		return nil, nil, err
 	}
-	pub, ok := key.Public().Key.(*rsa.PublicKey)
-	if !ok {
-		return nil, errors.New("not an RSA public key")
+	canonical, err := jwk.FromPublicKey(pub)
+	if err != nil {
+		return nil, nil, err
 	}
-	return pub, nil
-}
-
-// privateJWKMembers are the members of a JWK that hold private key material
-// (RFC 7518 section 6, and "priv" of an AKP key).
-var privateJWKMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
-
-// publicMembers returns a copy of a JWK without its private members.
-func publicMembers(entry map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(entry))
 	for k, v := range entry {
 		if !slices.Contains(privateJWKMembers, k) {
 			out[k] = v
 		}
 	}
-	return out
+	for k, v := range canonical {
+		out[k] = v
+	}
+	return pub, out, nil
 }
+
+// publishedRSAKey is publishedPublicKey for an RSA entry. go-jose checks the
+// x5c leaf against the key.
+func publishedRSAKey(entry map[string]interface{}) (crypto.PublicKey, map[string]interface{}, error) {
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return nil, nil, err
+	}
+	var key jose.JSONWebKey
+	if err := json.Unmarshal(b, &key); err != nil {
+		return nil, nil, err
+	}
+	public := key.Public()
+	pub, ok := public.Key.(*rsa.PublicKey)
+	if !ok {
+		return nil, nil, errors.New("not an RSA public key")
+	}
+	if b, err = json.Marshal(public); err != nil {
+		return nil, nil, err
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, nil, err
+	}
+	return pub, out, nil
+}
+
+// x5cLeafMatches checks a JWK's "x5c" member, when it has one: a list of
+// certificates whose first carries the key pub.
+func x5cLeafMatches(x5c interface{}, pub crypto.PublicKey) error {
+	if x5c == nil {
+		return nil
+	}
+	chain, ok := x5c.([]interface{})
+	if !ok || len(chain) == 0 {
+		return errors.New("x5c is not a list of certificates")
+	}
+	b64, ok := chain[0].(string)
+	if !ok {
+		return errors.New("x5c is not a list of certificates")
+	}
+	der, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return fmt.Errorf("decoding x5c leaf: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return fmt.Errorf("parsing x5c leaf: %w", err)
+	}
+	leafKey, err := sigalg.CertificatePublicKey(leaf)
+	if err != nil {
+		return fmt.Errorf("x5c leaf: %w", err)
+	}
+	if eq, ok := leafKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !eq.Equal(pub) {
+		return errors.New("the x5c leaf certificate carries another key")
+	}
+	return nil
+}
+
+// privateJWKMembers are the members of a JWK that hold private key material
+// (RFC 7518 section 6, and "priv" of an AKP key).
+var privateJWKMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
 
 // verifyJWSFromHeader resolves the signing key from the JWS JOSE header
 // (x5c or embedded key) and verifies the signature.

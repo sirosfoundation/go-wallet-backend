@@ -30,13 +30,18 @@ func algSet(names ...string) *sigalg.Set { s := sigalg.MustSet(names...); return
 // signed_metadata and resolves it under algs.
 func resolveSignedMetadataField(t *testing.T, algs *sigalg.Set, jwks interface{}, token string) (map[string]interface{}, error) {
 	t.Helper()
+	return resolveSignedMetadataFieldWith(t, algs, nil, jwks, token)
+}
+
+func resolveSignedMetadataFieldWith(t *testing.T, algs *sigalg.Set, evaluator TrustEvaluator, jwks interface{}, token string) (map[string]interface{}, error) {
+	t.Helper()
 	outer := map[string]interface{}{"credential_issuer": signedFixtureID, "jwks": jwks, "signed_metadata": token}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(outer) //nolint:errcheck
 	}))
 	defer server.Close()
-	resolver, err := New(Config{HTTPClient: fixtureClient(server), AllowHTTP: true, CacheDisabled: true, MetadataType: MetadataTypeAny, Algorithms: algs})
+	resolver, err := New(Config{HTTPClient: fixtureClient(server), AllowHTTP: true, CacheDisabled: true, MetadataType: MetadataTypeAny, Algorithms: algs, TrustEvaluator: evaluator})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +220,8 @@ func TestParseSignedJWT(t *testing.T) {
 		"alg off the list":  header(`{"alg":"BP384R1"}`),
 		"kid not a string":  header(`{"alg":"ES256","kid":7}`),
 		"crit":              header(`{"alg":"ES256","crit":["exp"],"exp":1}`),
-		"crit null":         header(`{"alg":"ES256","crit":null}`),
+		"b64 false":         header(`{"alg":"ES256","b64":false}`),
+		"b64 not a boolean": header(`{"alg":"ES256","b64":"false"}`),
 		"payload not b64":   parts[0] + ".!!." + parts[2],
 		"signature not b64": parts[0] + "." + parts[1] + ".!!",
 	} {
@@ -262,6 +268,171 @@ func TestResolve_JWTResponse_X5CAlgorithms(t *testing.T) {
 			// Signed by another key of the same algorithm than the leaf's.
 			if err := resolveJWTBody(t, algSet(name), mint(sigalgtest.GenerateKey(t, name))); err == nil {
 				t.Error("verified with a key that is not the leaf's")
+			}
+		})
+	}
+}
+
+// The JWK submitted for trust evaluation is the verified key in its canonical
+// encoding, without private members: an EC coordinate published without its
+// leading zero byte is submitted at full width.
+func TestResolve_SignedMetadata_SubmitsTheCanonicalJWK(t *testing.T) {
+	// A P-256 key whose x coordinate starts with a zero byte.
+	var key crypto.Signer
+	var canonical map[string]interface{}
+	for i := 0; ; i++ {
+		if i == 20000 {
+			t.Fatal("no key with a leading zero byte found")
+		}
+		key = sigalgtest.GenerateKey(t, "ES256")
+		canonical = publicJWK(t, key.Public(), "k1")
+		if strings.HasPrefix(canonical["x"].(string), "AA") {
+			break
+		}
+	}
+	x, err := base64.RawURLEncoding.DecodeString(canonical["x"].(string))
+	if err != nil || x[0] != 0 {
+		t.Fatalf("x = %x, %v", x, err)
+	}
+	short := map[string]interface{}{}
+	for k, v := range canonical {
+		short[k] = v
+	}
+	short["x"] = base64.RawURLEncoding.EncodeToString(x[1:])
+	short["d"] = "c2VjcmV0"
+	short["use"] = "sig"
+
+	evaluator := &mockTrustEvaluator{decision: true}
+	token := sigalgtest.SignJWT(t, key, map[string]any{"kid": "k1"}, fieldClaims(t))
+	if _, err := resolveSignedMetadataFieldWith(t, nil, evaluator, map[string]interface{}{"keys": []interface{}{short}}, token); err != nil {
+		t.Fatal(err)
+	}
+	if len(evaluator.requests) != 1 || evaluator.requests[0].Resource.Type != "jwk" {
+		t.Fatalf("requests = %+v", evaluator.requests)
+	}
+	got, _ := evaluator.requests[0].Resource.Key[0].(map[string]interface{})
+	if got["x"] != canonical["x"] || got["y"] != canonical["y"] || got["kid"] != "k1" || got["use"] != "sig" {
+		t.Errorf("submitted JWK = %v, want x %v", got, canonical["x"])
+	}
+	if _, has := got["d"]; has {
+		t.Error("the submitted JWK carries the private member d")
+	}
+}
+
+// A JWK's x5c must be a chain whose leaf carries the JWK's own key; an entry
+// where it is not is passed over, so a certificate never vouches for a key
+// that is not its leaf's.
+func TestResolve_SignedMetadata_JWKX5CMustMatchTheKey(t *testing.T) {
+	cert := func(t *testing.T, key crypto.Signer) string {
+		t.Helper()
+		if k, ok := key.(ed448.PrivateKey); ok {
+			return base64.StdEncoding.EncodeToString(sigalgtest.Ed448Certificate(t, k))
+		}
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "issuer"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(der)
+	}
+	for _, name := range []string{"ES256", "Ed448", "ML-DSA-44"} {
+		t.Run(name, func(t *testing.T) {
+			key, other := sigalgtest.GenerateKey(t, name), sigalgtest.GenerateKey(t, name)
+			token := sigalgtest.SignJWT(t, key, map[string]any{"kid": "k1"}, fieldClaims(t))
+			resolve := func(x5c interface{}) (*mockTrustEvaluator, error) {
+				entry := publicJWK(t, key.Public(), "k1")
+				entry["x5c"] = x5c
+				evaluator := &mockTrustEvaluator{decision: true}
+				_, err := resolveSignedMetadataFieldWith(t, algSet(name), evaluator, map[string]interface{}{"keys": []interface{}{entry}}, token)
+				return evaluator, err
+			}
+			evaluator, err := resolve([]interface{}{cert(t, key)})
+			if err != nil {
+				t.Fatalf("x5c of the key itself: %v", err)
+			}
+			if submitted, _ := evaluator.requests[0].Resource.Key[0].(map[string]interface{}); submitted["x5c"] == nil {
+				t.Error("the matching x5c is not submitted with the JWK")
+			}
+			for what, x5c := range map[string]interface{}{
+				"another key's certificate": []interface{}{cert(t, other)},
+				"another key's leaf first":  []interface{}{cert(t, other), cert(t, key)},
+				"an empty list":             []interface{}{},
+				"a string":                  cert(t, key),
+				"a list of numbers":         []interface{}{7},
+				"not base64":                []interface{}{"!!"},
+				"not a certificate":         []interface{}{"AAAA"},
+			} {
+				evaluator, err := resolve(x5c)
+				if err == nil {
+					t.Errorf("%s: verified", what)
+				}
+				if len(evaluator.requests) != 0 {
+					t.Errorf("%s: submitted for trust evaluation", what)
+				}
+			}
+		})
+	}
+
+	// RSA: go-jose makes the same check.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"credential_issuer": signedFixtureID})
+	token, err := tok.SignedString(rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	for what, certKey := range map[string]*rsa.PrivateKey{"own": rsaKey, "other": otherRSA} {
+		entry := map[string]interface{}{"kty": "RSA", "n": b64(rsaKey.N.Bytes()), "e": b64(big.NewInt(int64(rsaKey.E)).Bytes()), "x5c": []interface{}{cert(t, certKey)}}
+		evaluator := &mockTrustEvaluator{decision: true}
+		_, err := resolveSignedMetadataFieldWith(t, nil, evaluator, map[string]interface{}{"keys": []interface{}{entry}}, token)
+		if (err == nil) != (what == "own") {
+			t.Errorf("RSA entry with its %s certificate: err = %v", what, err)
+		}
+	}
+}
+
+// The key set named by jwks_uri is read entry by entry too, and a response
+// that is not a usable key set fails the verification.
+func TestResolve_SignedMetadata_JWKSURIEntries(t *testing.T) {
+	key := sigalgtest.GenerateKey(t, "Ed448")
+	token := sigalgtest.SignJWT(t, key, map[string]any{"kid": "k1"}, fieldClaims(t))
+	good, _ := json.Marshal(map[string]interface{}{"keys": []interface{}{map[string]interface{}{"kty": "FUTURE"}, publicJWK(t, key.Public(), "k1")}})
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		"a key set":       {200, string(good), true},
+		"no usable entry": {200, `{"keys":["x",7]}`, false},
+		"no keys":         {200, `{"keys":[]}`, false},
+		"not JSON":        {200, `nope`, false},
+		"not found":       {404, string(good), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body)) //nolint:errcheck
+			}))
+			defer keys.Close()
+			outer := map[string]interface{}{"credential_issuer": signedFixtureID, "jwks_uri": keys.URL, "signed_metadata": token}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(outer) //nolint:errcheck
+			}))
+			defer server.Close()
+			resolver, err := New(Config{HTTPClient: fixtureClient(server), AllowHTTP: true, CacheDisabled: true, MetadataType: MetadataTypeAny, Algorithms: algSet("Ed448")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := resolver.Resolve(context.Background(), signedFixtureID); (err == nil) != tc.ok {
+				t.Errorf("err = %v", err)
 			}
 		})
 	}
