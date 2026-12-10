@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,7 @@ type OID4VCIHandler struct {
 	dpopNonce            string                 // server-provided DPoP nonce (RFC 9449 §8)
 	attestationChallenge string                 // server-provided Client Attestation PoP challenge (attestation-based client auth)
 	challengeEndpoint    string                 // AS challenge endpoint for fetching attestation challenges
+	noClientAttestation  bool                   // the AS metadata says it does not take client attestation (see supportsClientAttestation)
 	asDocumentServed     bool                   // a matching AS document was served (token_endpoint guess is then forbidden)
 	asMetadataFetched    bool                   // AS metadata fetch attempted (see fetchOAuthMetadata)
 	redirectURI          string
@@ -135,7 +137,14 @@ type oauthServerMetadata struct {
 	ChallengeEndpoint                          string   `json:"challenge_endpoint"`
 	CodeChallengeMethodsSupported              []string `json:"code_challenge_methods_supported"`
 	codeChallengeMethodsDeclared               bool
+	TokenEndpointAuthMethodsSupported          []string `json:"token_endpoint_auth_methods_supported"`
+	tokenEndpointAuthMethodsDeclared           bool
 }
+
+// clientAuthAttestation is the client authentication method name of
+// attestation-based client authentication
+// (draft-ietf-oauth-attestation-based-client-auth).
+const clientAuthAttestation = "attest_jwt_client_auth"
 
 // UnmarshalJSON preserves whether code_challenge_methods_supported was present
 // so supportsPKCE can distinguish an absent field from an explicit empty list.
@@ -149,6 +158,7 @@ func (m *oauthServerMetadata) UnmarshalJSON(data []byte) error {
 		AuthorizationResponseIssParameterSupported bool      `json:"authorization_response_iss_parameter_supported"`
 		ChallengeEndpoint                          string    `json:"challenge_endpoint"`
 		CodeChallengeMethodsSupported              *[]string `json:"code_challenge_methods_supported"`
+		TokenEndpointAuthMethodsSupported          *[]string `json:"token_endpoint_auth_methods_supported"`
 	}
 	var aux alias
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -165,7 +175,24 @@ func (m *oauthServerMetadata) UnmarshalJSON(data []byte) error {
 	if aux.CodeChallengeMethodsSupported != nil {
 		m.CodeChallengeMethodsSupported = *aux.CodeChallengeMethodsSupported
 	}
+	m.tokenEndpointAuthMethodsDeclared = aux.TokenEndpointAuthMethodsSupported != nil
+	if aux.TokenEndpointAuthMethodsSupported != nil {
+		m.TokenEndpointAuthMethodsSupported = *aux.TokenEndpointAuthMethodsSupported
+	}
 	return nil
+}
+
+// supportsClientAttestation reports whether client attestation is sent to
+// this authorization server. A declared token_endpoint_auth_methods_supported
+// that does not name attest_jwt_client_auth says the server does not take it;
+// when the member is absent the attestation is sent, and a server that does
+// not know it ignores the headers. The list governs the pushed authorization
+// request endpoint too (RFC 9126 section 2).
+func (m *oauthServerMetadata) supportsClientAttestation() bool {
+	if m == nil || !m.tokenEndpointAuthMethodsDeclared {
+		return true
+	}
+	return slices.Contains(m.TokenEndpointAuthMethodsSupported, clientAuthAttestation)
 }
 
 // supportsPKCE returns true if the AS metadata indicates S256 PKCE support,
@@ -844,6 +871,12 @@ func (h *OID4VCIHandler) setClientAuth(data url.Values, attested bool) error {
 	data.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 	data.Set("client_assertion", assertion)
 	return nil
+}
+
+// parClientAuth resolves the client authentication of a pushed authorization
+// request: client attestation, unless the AS metadata says it does not take it.
+func (h *OID4VCIHandler) parClientAuth(ctx context.Context) (clientAuthHeaders, error) {
+	return h.resolveClientAuth(ctx, clientAuthNeeds{attestation: !h.noClientAttestation})
 }
 
 // attestationRequestTimeout bounds how long requestClientAttestation waits for
@@ -2366,7 +2399,7 @@ func (h *OID4VCIHandler) doTokenExchange(ctx context.Context, metadata *IssuerMe
 // fresh attestation PoP.
 func (h *OID4VCIHandler) sendTokenRequest(ctx context.Context, metadata *IssuerMetadata, tokenEndpoint string, setGrantParams func(data url.Values)) (*http.Response, error) {
 	auth, err := h.resolveClientAuth(ctx, clientAuthNeeds{
-		attestation: true,
+		attestation: !h.noClientAttestation,
 		dpop:        true,
 		htm:         "POST",
 		htu:         tokenEndpoint,
@@ -2515,6 +2548,7 @@ func (h *OID4VCIHandler) fetchOAuthMetadata(ctx context.Context, metadata *Issue
 		return nil, fmt.Errorf("authorization server metadata discovery failed: %w", oidc.ErrASMetadataInvalid)
 	}
 	h.asDocumentServed = true
+	h.noClientAttestation = !oauthMeta.supportsClientAttestation()
 	// Remember the challenge endpoint for attestation-PoP challenge retrieval.
 	if oauthMeta.ChallengeEndpoint != "" {
 		h.challengeEndpoint = oauthMeta.ChallengeEndpoint
@@ -2674,10 +2708,11 @@ func (h *OID4VCIHandler) startAuthorizationFlow(ctx context.Context, offer *Cred
 			for k, v := range params {
 				parParams[k] = v
 			}
-			// PAR carries client attestation (fresh PoP in client-held mode) but
-			// no DPoP proof: DPoP binds tokens, and PAR issues none.
+			// PAR carries client attestation (fresh PoP in client-held mode),
+			// unless the AS metadata says it does not take it, but no DPoP
+			// proof: DPoP binds tokens, and PAR issues none.
 			var parAuth clientAuthHeaders
-			parAuth, parErr = h.resolveClientAuth(ctx, clientAuthNeeds{attestation: true})
+			parAuth, parErr = h.parClientAuth(ctx)
 			if parErr != nil {
 				_ = h.Error(StepAuthorizationReq, ErrCodeSignError, ErrCodeSignError.UserFacingMessage())
 				return nil, parErr
