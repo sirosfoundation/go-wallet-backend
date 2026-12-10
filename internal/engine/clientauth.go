@@ -179,6 +179,10 @@ func (h *OID4VCIHandler) useLegacyClientAuth() error {
 // whichever key signed the token request, so a signing failure in client-held
 // mode is an error, not a downgrade.
 func (h *OID4VCIHandler) resolveClientAuth(ctx context.Context, needs clientAuthNeeds) (clientAuthHeaders, error) {
+	if !needs.attestation && !needs.dpop {
+		// Nothing to sign: the client is not asked, and the mode stays as it is.
+		return clientAuthHeaders{}, nil
+	}
 	if h.clientAuthMode == clientAuthUndecided && h.dpopKey != nil {
 		// A key was supplied or generated up front (a renewal presenting
 		// dpop_jwk, a client that pre-resolved its attestation, tests): the
