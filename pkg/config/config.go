@@ -1941,8 +1941,9 @@ type TrustConfig struct {
 	// objects and status list tokens. Names as for
 	// wallet_provider.wia.pop_algorithms. Empty means every algorithm with an
 	// IANA-registered JWS name, which leaves Brainpool out. RSA keys are not
-	// governed by this list. Signed issuer metadata is parsed by go-jose, so
-	// of this list the ECDSA algorithms and Ed25519 apply to it.
+	// governed by this list. A key in an x5c certificate chain is an ECDSA
+	// (NIST curves), RSA, Ed25519, Ed448 or ML-DSA key; a Brainpool key is
+	// read from a JWK.
 	JWTAlgorithms []string `yaml:"jwt_algorithms" envconfig:"JWT_ALGORITHMS"`
 
 	// CacheDisabled turns the engine's in-memory verifier trust cache off, so

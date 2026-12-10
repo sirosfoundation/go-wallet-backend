@@ -249,7 +249,9 @@ func VerifyJWTWithEmbeddedKey(jwtStr string, ext ...*cryptoutil.Extensions) (*Ke
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse x5c leaf certificate: %w", err)
 		}
-		pubKey = cert.PublicKey
+		if pubKey, err = sigalg.CertificatePublicKey(cert); err != nil {
+			return nil, fmt.Errorf("x5c leaf certificate: %w", err)
+		}
 		km = &KeyMaterial{Type: "x5c", X5C: header.X5C}
 	} else if len(header.JWK) > 0 {
 		// A JWK is a single key. Downstream code normalises JWK material with

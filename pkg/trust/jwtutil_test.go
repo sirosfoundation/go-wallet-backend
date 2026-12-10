@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/cloudflare/circl/sign/ed448"
 	jwkutil "github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
@@ -990,5 +992,32 @@ func TestVerifyJWT_RSA(t *testing.T) {
 	}
 	if _, err := VerifyJWTWithResolvedKeys(hs, []interface{}{jwkMap}); err == nil {
 		t.Error("HS256 was accepted for an RSA key")
+	}
+}
+
+// A JWT whose x5c leaf carries an Ed448 key verifies: crypto/x509 leaves
+// that key nil, and the leaf's key is read from the certificate itself.
+func TestVerifyJWTWithEmbeddedKey_Ed448Leaf(t *testing.T) {
+	t.Cleanup(func() { SetJWTAlgorithms(sigalg.DefaultSet()) })
+	SetJWTAlgorithms(sigalg.MustSet("Ed448"))
+	key := sigalgtest.GenerateKey(t, "Ed448")
+	leaf := func(k crypto.Signer) []string {
+		edKey, _ := k.(ed448.PrivateKey)
+		return []string{base64.StdEncoding.EncodeToString(sigalgtest.Ed448Certificate(t, edKey))}
+	}
+	tok := sigalgtest.SignJWT(t, key, map[string]any{"x5c": leaf(key)}, []byte(`{"sub":"test"}`))
+	km, err := VerifyJWTWithEmbeddedKey(tok)
+	if err != nil || km.Type != "x5c" {
+		t.Fatalf("Ed448 leaf: %+v, %v", km, err)
+	}
+	// Signed by another key than the leaf's.
+	other := sigalgtest.SignJWT(t, key, map[string]any{"x5c": leaf(sigalgtest.GenerateKey(t, "Ed448"))}, []byte(`{"sub":"test"}`))
+	if _, err := VerifyJWTWithEmbeddedKey(other); err == nil {
+		t.Error("verified with a leaf of another key")
+	}
+	// Ed448 off the list.
+	SetJWTAlgorithms(sigalg.MustSet("ES256"))
+	if _, err := VerifyJWTWithEmbeddedKey(tok); err == nil {
+		t.Error("verified with Ed448 off the list")
 	}
 }
