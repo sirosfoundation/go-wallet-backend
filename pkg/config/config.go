@@ -107,7 +107,7 @@ type ASConfig struct {
 	// Enabled controls whether the new AS is active.
 	Enabled bool `yaml:"enabled" envconfig:"ENABLED"`
 
-	// SigningKeyPath is the path to a PEM-encoded private key (ECDSA P-256, P-384, or Ed25519)
+	// SigningKeyPath is the path to a PEM-encoded private key (ECDSA P-256, P-384 or P-521, Ed25519, or ML-DSA)
 	// used to sign access tokens. Mutually exclusive with SigningKeyPKCS11.
 	SigningKeyPath string `yaml:"signing_key_path" envconfig:"SIGNING_KEY_PATH"`
 
@@ -1478,8 +1478,8 @@ type WalletProviderConfig struct {
 	// The PKCS#11 key loader (wallet_provider.pkcs11) reads P-256, P-384 and
 	// P-521 keys. This list covers the provider's key only: instance keys and
 	// attested keys have their own lists. The authorization server signs with
-	// ES256, ES384 or EdDSA: with a provider key of another algorithm, give
-	// it its own key in as.signing_key_path.
+	// ES256, ES384, ES512, EdDSA or ML-DSA: with a provider key of another
+	// algorithm, give it its own key in as.signing_key_path.
 	SigningAlgorithms []string `yaml:"signing_algorithms" envconfig:"SIGNING_ALGORITHMS"`
 
 	// WIA (Wallet Instance Attestation) configuration

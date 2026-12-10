@@ -194,7 +194,7 @@ func (ti *TokenIssuer) IssueWithTenantPolicy(sub, audience, tenantID string, tac
 // ParseAndVerify parses a JWT string and verifies its signature against the KeyManager's JWKS.
 // Returns the validated claims or an error.
 func (ti *TokenIssuer) ParseAndVerify(raw string, audiences []string) (*AccessTokenClaims, error) {
-	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.ES256, jose.ES384, jose.EdDSA})
+	tok, err := jwt.ParseSigned(raw, TokenAlgorithms)
 	if err != nil {
 		return nil, fmt.Errorf("as: failed to parse token: %w", err)
 	}

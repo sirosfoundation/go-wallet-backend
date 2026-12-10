@@ -1,10 +1,12 @@
 package as
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -212,10 +214,18 @@ func TestKeyManager_RemoveKey(t *testing.T) {
 // sign with (inherited through Config.EnableForRole when the AS has no key of
 // its own) stops the AS with an error that says what to configure.
 func TestNewKeyManager_InheritedProviderKeyOfAnotherAlgorithm(t *testing.T) {
-	for _, name := range []string{"ES512", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]crypto.Signer{"RSA": rsaKey, "P-224": p224} {
 		t.Run(name, func(t *testing.T) {
 			cfg := &config.Config{}
-			cfg.WalletProvider.PrivateKeyPath = writeKeyPEM(t, t.TempDir(), "wp.pem", sigalgtest.GenerateKey(t, name), "PRIVATE KEY")
+			cfg.WalletProvider.PrivateKeyPath = writeKeyPEM(t, t.TempDir(), "wp.pem", key, "PRIVATE KEY")
 			cfg.EnableForRole()
 			if cfg.AS.SigningKeyPath != cfg.WalletProvider.PrivateKeyPath {
 				t.Fatalf("the AS did not inherit the provider key: %q", cfg.AS.SigningKeyPath)
@@ -227,7 +237,7 @@ func TestNewKeyManager_InheritedProviderKeyOfAnotherAlgorithm(t *testing.T) {
 		})
 	}
 	// The algorithms the AS does sign with are inherited and load.
-	for _, name := range []string{"ES256", "ES384", "Ed25519"} {
+	for _, name := range []string{"ES256", "ES384", "ES512", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
 		cfg := &config.Config{}
 		cfg.WalletProvider.PrivateKeyPath = writeKeyPEM(t, t.TempDir(), "wp.pem", sigalgtest.GenerateKey(t, name), "PRIVATE KEY")
 		cfg.EnableForRole()

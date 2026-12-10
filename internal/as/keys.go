@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -113,7 +114,7 @@ func (km *KeyManager) rebuildJWKS() {
 }
 
 // loadSigningKeyFromFile reads a PEM-encoded private key and returns a SigningKey.
-// Supported key types: ECDSA P-256, ECDSA P-384, Ed25519.
+// Supported key types: ECDSA P-256, P-384 and P-521, Ed25519, ML-DSA.
 func loadSigningKeyFromFile(path string) (*SigningKey, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -157,8 +158,17 @@ func parsePrivateKey(block *pem.Block) (crypto.Signer, error) {
 // with. The wallet provider's key may use more algorithms
 // (wallet_provider.signing_algorithms); when it does, the authorization server
 // needs a key of its own instead of inheriting that one.
-var ErrUnsupportedSigningKey = errors.New("the authorization server signs with a P-256, P-384 or Ed25519 key (ES256, ES384, EdDSA); " +
+var ErrUnsupportedSigningKey = errors.New("the authorization server signs with a P-256, P-384, P-521, Ed25519 or ML-DSA key " +
+	"(ES256, ES384, ES512, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87); " +
 	"set as.signing_key_path to such a key when the wallet provider key uses another algorithm")
+
+// TokenAlgorithms are the signature algorithms of access tokens: what the
+// authorization server signs with, by the kind of its key, and what
+// ParseAndVerify and go-tokenauth (v0.7.0 and later) accept.
+var TokenAlgorithms = []jose.SignatureAlgorithm{
+	jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
+	jose.MLDSA44, jose.MLDSA65, jose.MLDSA87,
+}
 
 // newSigningKey creates a SigningKey from a crypto.Signer, detecting the
 // algorithm from its public key. The kid is the RFC 7638 thumbprint.
@@ -179,6 +189,8 @@ func newSigningKey(signer crypto.Signer) (*SigningKey, error) {
 			alg = jose.ES256
 		case elliptic.P384():
 			alg = jose.ES384
+		case elliptic.P521():
+			alg = jose.ES512
 		default:
 			return nil, fmt.Errorf("unsupported ECDSA curve %v: %w", k.Curve.Params().Name, ErrUnsupportedSigningKey)
 		}
@@ -187,6 +199,12 @@ func newSigningKey(signer crypto.Signer) (*SigningKey, error) {
 			return nil, fmt.Errorf("invalid Ed25519 public key length %d", len(k))
 		}
 		alg = jose.EdDSA
+	case *mldsa.PublicKey:
+		if k == nil {
+			return nil, fmt.Errorf("signer has a nil public key")
+		}
+		// The parameter set is the algorithm (RFC 9964): ML-DSA-44, -65, -87.
+		alg = jose.SignatureAlgorithm(k.Parameters().String())
 	default:
 		return nil, fmt.Errorf("unsupported key type %T: %w", pub, ErrUnsupportedSigningKey)
 	}

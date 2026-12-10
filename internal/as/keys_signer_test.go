@@ -1,14 +1,19 @@
 package as
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,7 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	tokenvalidator "github.com/sirosfoundation/go-tokenauth/validator"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg/sigalgtest"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/signing"
 )
 
@@ -66,11 +73,15 @@ func TestKeyManagerFromSigner_HSMWrapped(t *testing.T) {
 	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	_, ed, _ := ed25519.GenerateKey(rand.Reader)
+	p521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 
 	for name, tc := range map[string]struct {
 		s   crypto.Signer
 		alg jose.SignatureAlgorithm
-	}{"P256": {p256, jose.ES256}, "P384": {p384, jose.ES384}, "Ed25519": {ed, jose.EdDSA}} {
+	}{
+		"P256": {p256, jose.ES256}, "P384": {p384, jose.ES384}, "Ed25519": {ed, jose.EdDSA}, "P521": {p521, jose.ES512},
+		"ML-DSA-65": {sigalgtest.GenerateKey(t, "ML-DSA-65"), jose.MLDSA65},
+	} {
 		t.Run(name, func(t *testing.T) {
 			km, h := newFakeKM(t, tc.s)
 			sk := km.ActiveKey()
@@ -90,14 +101,20 @@ func TestKeyManagerFromSigner_HSMWrapped(t *testing.T) {
 func TestNewSigningKey_Rejects(t *testing.T) {
 	_, err := newSigningKey(nil)
 	assert.Error(t, err)
-	p521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
-	_, err = newSigningKey(p521)
+	p224, _ := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	_, err = newSigningKey(p224)
 	assert.ErrorContains(t, err, "curve")
+	_, err = newSigningKey(sigalgtest.GenerateKey(t, "Ed448"))
+	assert.ErrorIs(t, err, ErrUnsupportedSigningKey)
 	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
 	_, err = newSigningKey(rk)
 	assert.ErrorContains(t, err, "unsupported key type")
 	_, err = newSigningKey(nilPublicSigner{}) // signer exposing no public key
 	assert.Error(t, err)
+	_, err = newSigningKey(typedNilSigner{pub: (*mldsa.PublicKey)(nil)})
+	assert.ErrorContains(t, err, "nil public key")
+	_, err = newSigningKey(typedNilSigner{pub: (*ecdsa.PublicKey)(nil)})
+	assert.ErrorContains(t, err, "nil public key")
 	_, err = NewKeyManagerFromSigner(rk)
 	assert.Error(t, err)
 	_, err = newSigningKey(&fakeHSM{inner: &fakeShortEd{}})
@@ -107,6 +124,14 @@ func TestNewSigningKey_Rejects(t *testing.T) {
 // nilPublicSigner is a test-local signer whose Public() is nil; it behaves the
 // same in default and -tags pkcs11 builds (unlike signing.PKCS11Signer{}).
 type nilPublicSigner struct{}
+
+// typedNilSigner is a signer whose Public() is a nil pointer of a key type.
+type typedNilSigner struct{ pub crypto.PublicKey }
+
+func (s typedNilSigner) Public() crypto.PublicKey { return s.pub }
+func (typedNilSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("no key")
+}
 
 func (nilPublicSigner) Public() crypto.PublicKey { return nil }
 func (nilPublicSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
@@ -254,4 +279,48 @@ func TestNewConfiguredKeyManager_PINFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "4321", got.PIN)
 	assert.NoError(t, (&ASModule{KeyManager: km}).Close())
+}
+
+// The authorization server signs with a key of every token algorithm, and
+// go-tokenauth, as a relying party uses it, validates the token from the
+// published key set. A token of one key does not validate against the key
+// set of another.
+func TestTokenAlgorithms_IssueAndValidateWithTokenauth(t *testing.T) {
+	names := map[jose.SignatureAlgorithm]string{
+		jose.ES256: "ES256", jose.ES384: "ES384", jose.ES512: "ES512", jose.EdDSA: "Ed25519",
+		jose.MLDSA44: "ML-DSA-44", jose.MLDSA65: "ML-DSA-65", jose.MLDSA87: "ML-DSA-87",
+	}
+	require.Len(t, names, len(TokenAlgorithms))
+	serve := func(t *testing.T, km *KeyManager) *tokenvalidator.Validator {
+		t.Helper()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(km.JWKS())
+		}))
+		t.Cleanup(ts.Close)
+		return tokenvalidator.New(tokenvalidator.Config{JWKSURL: ts.URL, Issuer: "iss", Audiences: []string{"wallet-backend"}})
+	}
+	for _, alg := range TokenAlgorithms {
+		t.Run(string(alg), func(t *testing.T) {
+			km, err := NewKeyManagerFromSigner(sigalgtest.GenerateKey(t, names[alg]))
+			require.NoError(t, err)
+			require.Equal(t, alg, km.ActiveKey().Algorithm)
+			issueAndVerify(t, km)
+
+			ti := NewTokenIssuer(km, "iss", func(string) time.Duration { return time.Minute })
+			raw, err := ti.Issue("sub", "wallet-backend", "t1", "rw", "")
+			require.NoError(t, err)
+			res, err := serve(t, km).Validate(context.Background(), raw)
+			require.NoError(t, err)
+			assert.Equal(t, "sub", res.UserID)
+
+			// Another server's key of the same algorithm.
+			other, err := NewKeyManagerFromSigner(sigalgtest.GenerateKey(t, names[alg]))
+			require.NoError(t, err)
+			_, err = serve(t, other).Validate(context.Background(), raw)
+			assert.Error(t, err)
+			_, err = NewTokenIssuer(other, "iss", func(string) time.Duration { return time.Minute }).ParseAndVerify(raw, []string{"wallet-backend"})
+			assert.Error(t, err)
+		})
+	}
 }

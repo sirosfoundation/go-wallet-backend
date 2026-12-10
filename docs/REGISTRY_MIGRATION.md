@@ -49,7 +49,7 @@ accepted at all any more (the legacy HMAC authorization server was removed). Wit
 `registry.require_auth: true` it uses the go-tokenauth validator like the other
 roles, also when the process does not run the authorization server:
 
-- ES256/ES384/EdDSA access tokens are verified against
+- Access tokens (ES256, ES384, ES512, EdDSA or ML-DSA) are verified against
   `<as.external_url>/auth/.well-known/jwks.json` (no override) and must carry
   the `wallet-registry` audience. go-tokenauth fetches the JWKS itself: it does
   not use `http_client`, so neither `http_client.allow_http` nor its address
