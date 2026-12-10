@@ -9,9 +9,13 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/cloudflare/circl/sign/ed448"
 	"github.com/gematik/zero-lab/go/brainpool"
@@ -118,4 +122,49 @@ func SignJWT(t testing.TB, key crypto.Signer, header map[string]any, payload []b
 	}
 	input := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(payload)
 	return input + "." + base64.RawURLEncoding.EncodeToString(Sign(t, key, []byte(input)))
+}
+
+// Ed448Certificate returns a self-signed X.509 certificate (DER) for an Ed448
+// key. crypto/x509 does not issue Ed448 certificates, so it is assembled here
+// (RFC 8410).
+func Ed448Certificate(t testing.TB, key ed448.PrivateKey) []byte {
+	t.Helper()
+	alg := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 3, 101, 113}}
+	name, err := asn1.Marshal(pkix.Name{CommonName: "ed448 test"}.ToRDNSequence())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := key.Public().(ed448.PublicKey)
+	type validity struct{ NotBefore, NotAfter time.Time }
+	type spki struct {
+		Algorithm pkix.AlgorithmIdentifier
+		Key       asn1.BitString
+	}
+	tbs, err := asn1.Marshal(struct {
+		Version  int `asn1:"explicit,tag:0"`
+		Serial   *big.Int
+		SigAlg   pkix.AlgorithmIdentifier
+		Issuer   asn1.RawValue
+		Validity validity
+		Subject  asn1.RawValue
+		SPKI     spki
+	}{
+		Version: 2, Serial: big.NewInt(1), SigAlg: alg,
+		Issuer: asn1.RawValue{FullBytes: name}, Subject: asn1.RawValue{FullBytes: name},
+		Validity: validity{time.Now().Add(-time.Hour).UTC(), time.Now().Add(time.Hour).UTC()},
+		SPKI:     spki{alg, asn1.BitString{Bytes: pub, BitLength: 8 * len(pub)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed448.Sign(key, tbs, "")
+	der, err := asn1.Marshal(struct {
+		TBS    asn1.RawValue
+		SigAlg pkix.AlgorithmIdentifier
+		Sig    asn1.BitString
+	}{asn1.RawValue{FullBytes: tbs}, alg, asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
 }

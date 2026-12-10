@@ -38,27 +38,79 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/httplimit"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
 
-// supportedSignatureAlgorithms is the set of JWS algorithms accepted for
-// signed_metadata JWT verification. Symmetric (HMAC) algorithms are excluded
-// because they require a shared secret rather than a public key.
-var supportedSignatureAlgorithms = []jose.SignatureAlgorithm{
-	jose.RS256, jose.RS384, jose.RS512,
-	jose.PS256, jose.PS384, jose.PS512,
-	jose.ES256, jose.ES384, jose.ES512,
-	jose.EdDSA,
+// rsaAlgorithms are the JWS algorithms of an RSA key. RSA keys are outside
+// Config.Algorithms.
+var rsaAlgorithms = []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512"}
+
+// signedJWT is a compact JWS: the protected header members read here and the
+// parts a signature is checked over. Signed metadata is parsed here and
+// verified through pkg/sigalg, so every algorithm of the table applies.
+type signedJWT struct {
+	alg, kid, typ string
+	x5c           []string
+	signingInput  string
+	signature     []byte
+	payload       []byte
+}
+
+// parseSignedJWT splits a compact JWS and reads its protected header. The
+// algorithm must be one that accepted or an RSA key could verify, so "none"
+// and the HMAC algorithms end here.
+func parseSignedJWT(s string, accepted sigalg.Set) (*signedJWT, error) {
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return nil, errors.New("not a compact JWS: expected three parts")
+	}
+	b64 := base64.RawURLEncoding.Strict()
+	headerBytes, err := b64.DecodeString(parts[0])
+	if err != nil {
+		return nil, fmt.Errorf("decoding protected header: %w", err)
+	}
+	var header struct {
+		Alg  string          `json:"alg"`
+		Kid  string          `json:"kid"`
+		Typ  string          `json:"typ"`
+		X5C  []string        `json:"x5c"`
+		Crit json.RawMessage `json:"crit"`
+		B64  *bool           `json:"b64"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return nil, fmt.Errorf("parsing protected header: %w", err)
+	}
+	if header.Crit != nil {
+		return nil, errors.New("critical header parameters are not supported")
+	}
+	// RFC 7797 section 7: a JWT does not use the unencoded payload option.
+	if header.B64 != nil && !*header.B64 {
+		return nil, errors.New("the unencoded payload option (b64) is not supported")
+	}
+	if !slices.Contains(rsaAlgorithms, header.Alg) && !slices.Contains(accepted.JWSNames(), header.Alg) {
+		return nil, fmt.Errorf("signature algorithm %q is not accepted", header.Alg)
+	}
+	j := &signedJWT{alg: header.Alg, kid: header.Kid, typ: header.Typ, x5c: header.X5C, signingInput: parts[0] + "." + parts[1]}
+	if j.payload, err = b64.DecodeString(parts[1]); err != nil {
+		return nil, fmt.Errorf("decoding payload: %w", err)
+	}
+	if j.signature, err = b64.DecodeString(parts[2]); err != nil {
+		return nil, fmt.Errorf("decoding signature: %w", err)
+	}
+	return j, nil
 }
 
 // TrustEvaluator is the interface for delegating trust decisions about signing
@@ -105,8 +157,7 @@ type Config struct {
 	// Algorithms is the list of signature algorithms accepted on signed
 	// metadata (trust.jwt_algorithms). Nil means sigalg.DefaultSet. The
 	// header's alg must be the signing key's own algorithm. RSA keys are
-	// outside the list. Signed metadata is parsed by go-jose, so of the list
-	// the ECDSA algorithms and Ed25519 apply here.
+	// outside the list.
 	Algorithms *sigalg.Set
 
 	// MetadataType selects which representation of the issuer metadata the
@@ -537,21 +588,14 @@ func (r *Resolver) fetchOnce(ctx context.Context, issuerURL, metadataURL, accept
 //   - Key resolved from JOSE header (currently only x5c is supported; kid and
 //     trust_chain resolution are not yet implemented)
 func (r *Resolver) handleJWTResponse(ctx context.Context, issuerURL, jwtString string) (*fetchResult, error) {
-	jws, err := jose.ParseSignedCompact(jwtString, supportedSignatureAlgorithms)
+	jws, err := parseSignedJWT(jwtString, r.algorithms())
 	if err != nil {
 		return nil, fmt.Errorf("parsing JWT response: %w", err)
 	}
 
-	if len(jws.Signatures) == 0 {
-		return nil, fmt.Errorf("JWT response has no signatures")
-	}
-
-	headers := jws.Signatures[0].Protected
-
 	// Validate typ header per §12.2.3
-	typ, _ := headers.ExtraHeaders[jose.HeaderType].(string)
-	if typ != "openidvci-issuer-metadata+jwt" {
-		return nil, fmt.Errorf("JWT typ header must be 'openidvci-issuer-metadata+jwt', got %q", typ)
+	if jws.typ != "openidvci-issuer-metadata+jwt" {
+		return nil, fmt.Errorf("JWT typ header must be 'openidvci-issuer-metadata+jwt', got %q", jws.typ)
 	}
 
 	// Resolve signing key from JOSE header and verify signature
@@ -678,7 +722,7 @@ func validateSignedMetadataIdentity(claims map[string]interface{}, issuerURL str
 // are tried first. If none match the kid or no kid is present, all JWKS keys
 // are tried in order.
 func (r *Resolver) validateSignedMetadata(ctx context.Context, issuerURL string, raw map[string]interface{}, signedMetadata string) (map[string]interface{}, error) {
-	jws, err := jose.ParseSignedCompact(signedMetadata, supportedSignatureAlgorithms)
+	jws, err := parseSignedJWT(signedMetadata, r.algorithms())
 	if err != nil {
 		return nil, fmt.Errorf("parsing signed_metadata JWT: %w", err)
 	}
@@ -700,30 +744,36 @@ func (r *Resolver) validateSignedMetadata(ctx context.Context, issuerURL string,
 	}
 
 	// Determine the candidate keys to try for verification.
-	candidates := jwks.Keys
-	if len(jws.Signatures) > 0 {
-		if kid := jws.Signatures[0].Protected.KeyID; kid != "" {
-			if matching := jwks.Key(kid); len(matching) > 0 {
-				candidates = matching
+	candidates := jwks
+	if jws.kid != "" {
+		var matching []map[string]interface{}
+		for _, k := range jwks {
+			if kid, _ := k["kid"].(string); kid == jws.kid {
+				matching = append(matching, k)
 			}
+		}
+		if len(matching) > 0 {
+			candidates = matching
 		}
 	}
 
-	var payload []byte
-	var verifiedKey *jose.JSONWebKey
-	for i := range candidates {
-		pubKey := candidates[i].Public()
-		if r.algorithmAccepted(jws, pubKey.Key) != nil {
+	// Each entry stands alone: one that is not a public key this package
+	// reads is passed over.
+	var verifiedKey map[string]interface{}
+	for _, candidate := range candidates {
+		pubKey, publicJWK, keyErr := publishedPublicKey(candidate)
+		if keyErr != nil {
 			continue
 		}
-		if payload, err = jws.Verify(pubKey.Key); err == nil {
-			verifiedKey = &pubKey
+		if r.verify(jws, pubKey) == nil {
+			verifiedKey = publicJWK
 			break
 		}
 	}
 	if verifiedKey == nil {
 		return nil, fmt.Errorf("signed_metadata signature verification failed against all JWKS keys")
 	}
+	payload := jws.payload
 
 	// Trust evaluation: submit the verified signing key to the trust engine.
 	if err := r.evaluateSignerTrust(ctx, issuerURL, jws, verifiedKey); err != nil {
@@ -739,48 +789,142 @@ func (r *Resolver) validateSignedMetadata(ctx context.Context, issuerURL string,
 	return claims, nil
 }
 
-// algorithmAccepted applies Config.Algorithms to a signature about to be
-// verified with key: the header's alg must be the key's own algorithm and on
-// the list. RSA keys are outside the list, as in pkg/trust.
-func (r *Resolver) algorithmAccepted(jws *jose.JSONWebSignature, key crypto.PublicKey) error {
-	if _, isRSA := key.(*rsa.PublicKey); isRSA {
-		return nil
-	}
-	if len(jws.Signatures) == 0 {
-		return errors.New("no signatures")
-	}
-	allowed := sigalg.DefaultSet()
+// algorithms is the list of signature algorithms accepted on signed metadata.
+func (r *Resolver) algorithms() sigalg.Set {
 	if r.cfg.Algorithms != nil {
-		allowed = *r.cfg.Algorithms
+		return *r.cfg.Algorithms
 	}
-	alg := jws.Signatures[0].Protected.Algorithm
-	a, err := sigalg.ForJWS(alg, key)
-	if err != nil {
+	return sigalg.DefaultSet()
+}
+
+// verify checks the signature of jws with key. The key decides the
+// algorithm: the header's alg must name the key's own algorithm, and that
+// algorithm must be on Config.Algorithms. RSA keys are outside the list, as
+// in pkg/trust, and verify under the RSA algorithms only.
+func (r *Resolver) verify(jws *signedJWT, key crypto.PublicKey) error {
+	if _, isRSA := key.(*rsa.PublicKey); isRSA {
+		if !slices.Contains(rsaAlgorithms, jws.alg) {
+			return fmt.Errorf("signature algorithm %q does not match an RSA key", jws.alg)
+		}
+		return jwt.GetSigningMethod(jws.alg).Verify(jws.signingInput, jws.signature, key)
+	}
+	if err := r.algorithms().Verify(jws.alg, key, []byte(jws.signingInput), jws.signature); err != nil {
 		return fmt.Errorf("signature algorithm: %w", err)
-	}
-	if !allowed.Has(a) {
-		return fmt.Errorf("signature algorithm %s is not accepted", a.Name)
 	}
 	return nil
 }
 
+// publishedPublicKey reads one JWK Set entry: its public key, and the public
+// JWK submitted for trust evaluation when the key verifies. An RSA key is
+// read and written by go-jose, every other key type by pkg/jwk, so the JWK
+// carries the key in its canonical encoding whatever the entry's own was. An
+// "x5c" member is kept only when its leaf certificate carries the same key
+// (RFC 7517 section 4.7); an entry where it does not is refused, so a chain
+// never vouches for a key that is not its leaf's.
+func publishedPublicKey(entry map[string]interface{}) (crypto.PublicKey, map[string]interface{}, error) {
+	if kty, _ := entry["kty"].(string); kty == "RSA" {
+		return publishedRSAKey(entry)
+	}
+	pub, err := jwk.ParsePublishedPublicKey(entry)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := x5cLeafMatches(entry["x5c"], pub); err != nil {
+		return nil, nil, err
+	}
+	canonical, err := jwk.FromPublicKey(pub)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make(map[string]interface{}, len(entry))
+	for k, v := range entry {
+		if !slices.Contains(privateJWKMembers, k) {
+			out[k] = v
+		}
+	}
+	for k, v := range canonical {
+		out[k] = v
+	}
+	return pub, out, nil
+}
+
+// publishedRSAKey is publishedPublicKey for an RSA entry. go-jose checks the
+// x5c leaf against the key.
+func publishedRSAKey(entry map[string]interface{}) (crypto.PublicKey, map[string]interface{}, error) {
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return nil, nil, err
+	}
+	var key jose.JSONWebKey
+	if err := json.Unmarshal(b, &key); err != nil {
+		return nil, nil, err
+	}
+	public := key.Public()
+	pub, ok := public.Key.(*rsa.PublicKey)
+	if !ok {
+		return nil, nil, errors.New("not an RSA public key")
+	}
+	if b, err = json.Marshal(public); err != nil {
+		return nil, nil, err
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, nil, err
+	}
+	return pub, out, nil
+}
+
+// x5cLeafMatches checks a JWK's "x5c" member, when it has one: a list of
+// certificates whose first carries the key pub.
+func x5cLeafMatches(x5c interface{}, pub crypto.PublicKey) error {
+	if x5c == nil {
+		return nil
+	}
+	chain, ok := x5c.([]interface{})
+	if !ok || len(chain) == 0 {
+		return errors.New("x5c is not a list of certificates")
+	}
+	b64, ok := chain[0].(string)
+	if !ok {
+		return errors.New("x5c is not a list of certificates")
+	}
+	der, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return fmt.Errorf("decoding x5c leaf: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return fmt.Errorf("parsing x5c leaf: %w", err)
+	}
+	leafKey, err := sigalg.CertificatePublicKey(leaf)
+	if err != nil {
+		return fmt.Errorf("x5c leaf: %w", err)
+	}
+	if eq, ok := leafKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !eq.Equal(pub) {
+		return errors.New("the x5c leaf certificate carries another key")
+	}
+	return nil
+}
+
+// privateJWKMembers are the members of a JWK that hold private key material
+// (RFC 7518 section 6, and "priv" of an AKP key).
+var privateJWKMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
+
 // verifyJWSFromHeader resolves the signing key from the JWS JOSE header
 // (x5c or embedded key) and verifies the signature.
 // Returns the verified payload claims.
-func (r *Resolver) verifyJWSFromHeader(ctx context.Context, issuerURL string, jws *jose.JSONWebSignature) (map[string]interface{}, error) {
-	headers := jws.Signatures[0].Protected
-
+func (r *Resolver) verifyJWSFromHeader(ctx context.Context, issuerURL string, jws *signedJWT) (map[string]interface{}, error) {
 	// Try x5c header: extract certs from the raw JWS header.
 	certs, x5cErr := r.extractX5CCerts(jws)
 	if x5cErr == nil && len(certs) > 0 {
-		leaf := certs[0]
-		if err := r.algorithmAccepted(jws, leaf.PublicKey); err != nil {
-			return nil, err
-		}
-		payload, err := jws.Verify(leaf.PublicKey)
+		leafKey, err := sigalg.CertificatePublicKey(certs[0])
 		if err != nil {
+			return nil, fmt.Errorf("x5c leaf: %w", err)
+		}
+		if err := r.verify(jws, leafKey); err != nil {
 			return nil, fmt.Errorf("JWT signature verification failed with x5c leaf: %w", err)
 		}
+		payload := jws.payload
 
 		// Submit the certificate chain for trust evaluation.
 		if err := r.evaluateX5CTrust(ctx, issuerURL, certs); err != nil {
@@ -800,48 +944,22 @@ func (r *Resolver) verifyJWSFromHeader(ctx context.Context, issuerURL string, jw
 	}
 
 	// Try kid — look up from issuer's JWKS (fetch metadata as JSON to get JWKS)
-	if kid := headers.KeyID; kid != "" {
+	if jws.kid != "" {
 		return nil, fmt.Errorf("kid header present but no x5c: key resolution via kid requires JWKS endpoint (not yet supported)")
 	}
 
 	return nil, fmt.Errorf("no x5c or kid in JOSE header; cannot resolve signing key")
 }
 
-// extractX5CCerts extracts x5c certificates from a JWS by looking at the
-// ExtraHeaders of the protected header. go-jose v4 parses x5c into an
-// unexported field, but we can re-serialize and re-parse via FullSerialize
-// to extract the raw base64 strings.
-func (r *Resolver) extractX5CCerts(jws *jose.JSONWebSignature) ([]*x509.Certificate, error) {
-	if len(jws.Signatures) == 0 {
-		return nil, fmt.Errorf("no signatures")
-	}
-
-	// Serialize to full JSON form to access the raw protected header.
-	fullJSON := jws.FullSerialize()
-	var fullMsg struct {
-		Protected string `json:"protected"`
-	}
-	if err := json.Unmarshal([]byte(fullJSON), &fullMsg); err != nil {
-		return nil, fmt.Errorf("parsing full JWS: %w", err)
-	}
-
-	headerBytes, err := base64.RawURLEncoding.DecodeString(fullMsg.Protected)
-	if err != nil {
-		return nil, fmt.Errorf("decoding protected header: %w", err)
-	}
-
-	var headerMap struct {
-		X5C []string `json:"x5c"`
-	}
-	if err := json.Unmarshal(headerBytes, &headerMap); err != nil {
-		return nil, fmt.Errorf("parsing protected header: %w", err)
-	}
-	if len(headerMap.X5C) == 0 {
+// extractX5CCerts parses the x5c certificate chain of the protected header.
+// It returns errNoX5C when the header has none.
+func (r *Resolver) extractX5CCerts(jws *signedJWT) ([]*x509.Certificate, error) {
+	if len(jws.x5c) == 0 {
 		return nil, errNoX5C
 	}
 
-	certs := make([]*x509.Certificate, len(headerMap.X5C))
-	for i, b64 := range headerMap.X5C {
+	certs := make([]*x509.Certificate, len(jws.x5c))
+	for i, b64 := range jws.x5c {
 		der, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
 			return nil, fmt.Errorf("decoding x5c[%d]: %w", i, err)
@@ -884,7 +1002,7 @@ func validateJWTClaims(claims map[string]interface{}, issuerURL string) error {
 
 // evaluateSignerTrust submits the signing key for trust evaluation.
 // If no TrustEvaluator is configured, this is a no-op (signature-only verification).
-func (r *Resolver) evaluateSignerTrust(ctx context.Context, issuerURL string, jws *jose.JSONWebSignature, verifiedKey *jose.JSONWebKey) error {
+func (r *Resolver) evaluateSignerTrust(ctx context.Context, issuerURL string, jws *signedJWT, verifiedKey map[string]interface{}) error {
 	if r.cfg.TrustEvaluator == nil {
 		return nil
 	}
@@ -947,18 +1065,9 @@ func (r *Resolver) evaluateX5CTrust(ctx context.Context, issuerURL string, certs
 }
 
 // evaluateJWKTrust submits a bare JWK for trust evaluation.
-func (r *Resolver) evaluateJWKTrust(ctx context.Context, issuerURL string, jwk *jose.JSONWebKey) error {
+func (r *Resolver) evaluateJWKTrust(ctx context.Context, issuerURL string, jwkMap map[string]interface{}) error {
 	if r.cfg.TrustEvaluator == nil {
 		return nil
-	}
-
-	jwkBytes, err := json.Marshal(jwk)
-	if err != nil {
-		return fmt.Errorf("marshaling JWK for trust evaluation: %w", err)
-	}
-	var jwkMap map[string]interface{}
-	if err := json.Unmarshal(jwkBytes, &jwkMap); err != nil {
-		return fmt.Errorf("converting JWK for trust evaluation: %w", err)
 	}
 
 	// JWK is submitted as a single-element key array.
@@ -994,18 +1103,14 @@ var errNoJWKS = errors.New("no JWKS found in metadata (jwks or jwks_uri required
 // not contain an x5c certificate chain.
 var errNoX5C = errors.New("no x5c header")
 
-// resolveJWKS returns the JWKS for validating the signed_metadata JWT.
-// Inline jwks is preferred over jwks_uri.
+// resolveJWKS returns the entries of the JWK Set for validating the
+// signed_metadata JWT. Inline jwks is preferred over jwks_uri.
 // Returns errNoJWKS when neither jwks nor jwks_uri is present.
-func (r *Resolver) resolveJWKS(ctx context.Context, meta map[string]interface{}) (jose.JSONWebKeySet, error) {
+func (r *Resolver) resolveJWKS(ctx context.Context, meta map[string]interface{}) ([]map[string]interface{}, error) {
 	// Prefer inline JWKS.
-	if jwksRaw, ok := meta["jwks"]; ok {
-		b, err := json.Marshal(jwksRaw)
-		if err == nil {
-			var jwks jose.JSONWebKeySet
-			if err = json.Unmarshal(b, &jwks); err == nil && len(jwks.Keys) > 0 {
-				return jwks, nil
-			}
+	if set, ok := meta["jwks"].(map[string]interface{}); ok {
+		if keys := jwkSetEntries(set["keys"]); len(keys) > 0 {
+			return keys, nil
 		}
 	}
 
@@ -1014,40 +1119,58 @@ func (r *Resolver) resolveJWKS(ctx context.Context, meta map[string]interface{})
 		return r.fetchJWKSFromURI(ctx, uri)
 	}
 
-	return jose.JSONWebKeySet{}, errNoJWKS
+	return nil, errNoJWKS
 }
 
-// fetchJWKSFromURI fetches and parses a JWKS from the given URI.
-func (r *Resolver) fetchJWKSFromURI(ctx context.Context, uri string) (jose.JSONWebKeySet, error) {
+// jwkSetEntries returns the JSON objects of a JWK Set's "keys" member. The
+// entries are not read here: a key of a type this package does not know
+// stays in the list and is passed over at verification, so it does not make
+// the other keys of the set unusable.
+func jwkSetEntries(keys interface{}) []map[string]interface{} {
+	list, _ := keys.([]interface{})
+	var out []map[string]interface{}
+	for _, k := range list {
+		if entry, ok := k.(map[string]interface{}); ok {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// fetchJWKSFromURI fetches a JWK Set from the given URI and returns its entries.
+func (r *Resolver) fetchJWKSFromURI(ctx context.Context, uri string) ([]map[string]interface{}, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("creating JWKS request: %w", err)
+		return nil, fmt.Errorf("creating JWKS request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("fetching JWKS: %w", err)
+		return nil, fmt.Errorf("fetching JWKS: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
-		return jose.JSONWebKeySet{}, fmt.Errorf("JWKS endpoint returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("JWKS endpoint returned HTTP %d", resp.StatusCode)
 	}
 
 	body, err := readLimitedBody(resp.Body)
 	if err != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("reading JWKS response: %w", err)
+		return nil, fmt.Errorf("reading JWKS response: %w", err)
 	}
 
-	var jwks jose.JSONWebKeySet
-	if err := json.Unmarshal(body, &jwks); err != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("parsing JWKS: %w", err)
+	var set struct {
+		Keys []interface{} `json:"keys"`
 	}
-	if len(jwks.Keys) == 0 {
-		return jose.JSONWebKeySet{}, fmt.Errorf("JWKS contains no keys")
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, fmt.Errorf("parsing JWKS: %w", err)
 	}
-	return jwks, nil
+	keys := jwkSetEntries(set.Keys)
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("JWKS contains no keys")
+	}
+	return keys, nil
 }
 
 func (r *Resolver) getCachedEntry(issuerURL string) *cachedEntry {

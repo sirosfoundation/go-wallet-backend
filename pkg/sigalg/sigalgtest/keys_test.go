@@ -1,9 +1,13 @@
 package sigalgtest
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cloudflare/circl/sign/ed448"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 )
@@ -43,5 +47,29 @@ func TestGenerateKeyAndSignJWT(t *testing.T) {
 		if string(hb) != `{"alg":"other"}` {
 			t.Errorf("%s: header %s", name, hb)
 		}
+	}
+}
+
+// The certificate Ed448Certificate assembles parses, carries the key it was
+// given, and its signature verifies with that key.
+func TestEd448Certificate(t *testing.T) {
+	key, _ := GenerateKey(t, "Ed448").(ed448.PrivateKey)
+	cert, err := x509.ParseCertificate(Ed448Certificate(t, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := sigalg.CertificatePublicKey(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, ok := pub.(ed448.PublicKey)
+	if !ok || !edPub.Equal(key.Public()) {
+		t.Fatalf("certificate key = %T", pub)
+	}
+	if !ed448.Verify(edPub, cert.RawTBSCertificate, cert.Signature, "") {
+		t.Error("the certificate's signature does not verify")
+	}
+	if cert.Subject.CommonName != "ed448 test" || time.Now().After(cert.NotAfter) {
+		t.Errorf("subject %q, not after %v", cert.Subject.CommonName, cert.NotAfter)
 	}
 }
