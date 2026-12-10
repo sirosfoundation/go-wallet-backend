@@ -10,9 +10,13 @@
 ### Added
 
 - P-384 and P-521 elliptic curve support for JWKs, signing keys, and WebAuthn passkeys. The system now accepts ES384 and ES512 algorithms alongside ES256, enabling broader cryptographic flexibility for credentials and attestations. (#599, #600, #601)
-- ML-DSA (post-quantum) signature support for access tokens via go-tokenauth v0.7.0. Authorization servers can now sign tokens with ML-DSA keys in addition to ECDSA variants. (#605)
+- ML-DSA (post-quantum) and ES512 access tokens via go-tokenauth v0.7.0. The authorization server now takes a P-521 or ML-DSA signing key next to P-256, P-384 and Ed25519. (#605)
 - Brainpool curve verification for ECDSA signatures. While Brainpool keys cannot be used for signing, the system now verifies signatures from external Brainpool keys for interoperability. (#599)
-- Signed issuer metadata now verifies against all algorithms in the trust configuration table, not just the first match. This allows issuers to rotate signing algorithms without breaking verification. (#604)
+- Signed issuer metadata now verifies with every algorithm `trust.jwt_algorithms` names: ECDSA, Ed25519, Ed448, ML-DSA and, where the list names it, Brainpool. A key the resolver cannot read no longer makes the rest of an issuer's key set unusable, so an issuer can publish a key of a new algorithm next to its current ones. (#604)
+
+### Security
+
+- go-tokenauth v0.6.2 and later: a key the authorization server has withdrawn stops verifying access tokens within one refresh interval for every tenant. Earlier versions kept such a key in use for tenants taken from the request. (#604)
 
 ### Fixed
 
@@ -27,7 +31,8 @@
 
 - Signing operations now derive the JWS algorithm directly from the signing key's properties rather than requiring separate configuration, simplifying key management. (#599, #600)
 - Algorithm-to-curve binding is now enforced: COSE algorithm identifiers (including fully specified ECDSA variants and Ed448) automatically imply their associated curve, reducing configuration ambiguity. (#601)
-- Dependency updates: ossf/scorecard-action and five Go modules in the go-deps group. (#568, #594)
+- Dependency updates: go-cryptoutil v0.9.1, go-trust v0.33.0, ossf/scorecard-action and five Go modules in the go-deps group. (#568, #594, #604)
+- The documentation no longer describes WMP as served by this repository; WMP is served by siros-wallet-core. (#603)
 <!-- release-notes:v0.26.1:end -->
 
 <!-- release-notes:v0.26.0:start -->
