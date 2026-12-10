@@ -128,11 +128,9 @@ A token requested with only `tac: "r"` (the anonymous default) can present
 credentials but cannot receive new ones - request `tac: "ri"` (or broader)
 if your client needs to do both over the same connection.
 
-WMP (an alternative wire protocol for the same engine transport) is
-tracked in a separate PR and will document its own connection details
-there when it lands - the `aud`/`tac` requirements in this section apply
-to it unchanged, since they're enforced at the shared layer described
-above, not in any transport-specific message parsing.
+WMP is served by [siros-wallet-core](https://github.com/sirosfoundation/siros-wallet-core),
+which documents its own connection details. This repository serves the
+legacy WebSocket protocol only.
 
 ## Legacy tokens
 
