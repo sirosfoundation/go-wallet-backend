@@ -1,15 +1,18 @@
 package trust
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -1019,5 +1022,35 @@ func TestVerifyJWTWithEmbeddedKey_Ed448Leaf(t *testing.T) {
 	SetJWTAlgorithms(sigalg.MustSet("ES256"))
 	if _, err := VerifyJWTWithEmbeddedKey(tok); err == nil {
 		t.Error("verified with Ed448 off the list")
+	}
+}
+
+// unknownKeyCertificate returns a certificate crypto/x509 parses with no
+// public key and that is not an Ed448 one: an Ed448 certificate whose
+// SubjectPublicKeyInfo names X448 instead.
+func unknownKeyCertificate(t *testing.T) []byte {
+	t.Helper()
+	key, _ := sigalgtest.GenerateKey(t, "Ed448").(ed448.PrivateKey)
+	der := sigalgtest.Ed448Certificate(t, key)
+	oid := []byte{0x06, 0x03, 0x2b, 0x65, 0x71}
+	first := bytes.Index(der, oid)
+	second := first + len(oid) + bytes.Index(der[first+len(oid):], oid)
+	if first < 0 || second <= first {
+		t.Fatal("Ed448 OID not found twice")
+	}
+	der[second+4] = 0x6f
+	if cert, err := x509.ParseCertificate(der); err != nil || cert.PublicKey != nil {
+		t.Fatalf("certificate: key %T, %v", cert.PublicKey, err)
+	}
+	return der
+}
+
+// An x5c leaf whose key is of a kind that cannot be read is refused.
+func TestVerifyJWTWithEmbeddedKey_UnreadableLeafKey(t *testing.T) {
+	key := sigalgtest.GenerateKey(t, "ES256")
+	x5c := []string{base64.StdEncoding.EncodeToString(unknownKeyCertificate(t))}
+	tok := sigalgtest.SignJWT(t, key, map[string]any{"x5c": x5c}, []byte(`{"sub":"test"}`))
+	if _, err := VerifyJWTWithEmbeddedKey(tok); err == nil || !strings.Contains(err.Error(), "x5c leaf certificate") {
+		t.Errorf("err = %v", err)
 	}
 }

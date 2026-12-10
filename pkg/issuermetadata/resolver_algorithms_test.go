@@ -1,6 +1,7 @@
 package issuermetadata
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -278,21 +279,20 @@ func TestResolve_JWTResponse_X5CAlgorithms(t *testing.T) {
 // leading zero byte is submitted at full width.
 func TestResolve_SignedMetadata_SubmitsTheCanonicalJWK(t *testing.T) {
 	// A P-256 key whose x coordinate starts with a zero byte.
+	// One key in 256 has one; 20000 tries leave none with a chance of 1e-34.
 	var key crypto.Signer
 	var canonical map[string]interface{}
-	for i := 0; ; i++ {
+	var x []byte
+	for i := 0; len(x) == 0 || x[0] != 0; i++ {
 		if i == 20000 {
 			t.Fatal("no key with a leading zero byte found")
 		}
 		key = sigalgtest.GenerateKey(t, "ES256")
 		canonical = publicJWK(t, key.Public(), "k1")
-		if strings.HasPrefix(canonical["x"].(string), "AA") {
-			break
+		var err error
+		if x, err = base64.RawURLEncoding.DecodeString(canonical["x"].(string)); err != nil {
+			t.Fatal(err)
 		}
-	}
-	x, err := base64.RawURLEncoding.DecodeString(canonical["x"].(string))
-	if err != nil || x[0] != 0 {
-		t.Fatalf("x = %x, %v", x, err)
 	}
 	short := map[string]interface{}{}
 	for k, v := range canonical {
@@ -435,5 +435,47 @@ func TestResolve_SignedMetadata_JWKSURIEntries(t *testing.T) {
 				t.Errorf("err = %v", err)
 			}
 		})
+	}
+}
+
+// unknownKeyCertificate returns a certificate crypto/x509 parses with no
+// public key and that is not an Ed448 one: an Ed448 certificate whose
+// SubjectPublicKeyInfo names X448 instead.
+func unknownKeyCertificate(t *testing.T) []byte {
+	t.Helper()
+	key, _ := sigalgtest.GenerateKey(t, "Ed448").(ed448.PrivateKey)
+	der := sigalgtest.Ed448Certificate(t, key)
+	oid := []byte{0x06, 0x03, 0x2b, 0x65, 0x71}
+	first := bytes.Index(der, oid)
+	second := first + len(oid) + bytes.Index(der[first+len(oid):], oid)
+	if first < 0 || second <= first {
+		t.Fatal("Ed448 OID not found twice")
+	}
+	der[second+4] = 0x6f
+	if cert, err := x509.ParseCertificate(der); err != nil || cert.PublicKey != nil {
+		t.Fatalf("certificate: key %T, %v", cert.PublicKey, err)
+	}
+	return der
+}
+
+// A certificate whose key cannot be read is refused as an x5c leaf of the
+// token, and makes a JWK that carries it unusable.
+func TestResolve_SignedMetadata_UnreadableCertificateKey(t *testing.T) {
+	key := sigalgtest.GenerateKey(t, "ES256")
+	x5c := base64.StdEncoding.EncodeToString(unknownKeyCertificate(t))
+
+	err := resolveJWTBody(t, nil, func(issuer string) string {
+		claims, _ := json.Marshal(map[string]interface{}{"credential_issuer": issuer, "sub": issuer, "iat": time.Now().Unix()})
+		return sigalgtest.SignJWT(t, key, map[string]any{"typ": "openidvci-issuer-metadata+jwt", "x5c": []string{x5c}}, claims)
+	})
+	if err == nil || !strings.Contains(err.Error(), "x5c leaf") {
+		t.Errorf("application/jwt: err = %v", err)
+	}
+
+	entry := publicJWK(t, key.Public(), "k1")
+	entry["x5c"] = []interface{}{x5c}
+	token := sigalgtest.SignJWT(t, key, map[string]any{"kid": "k1"}, fieldClaims(t))
+	if _, err := resolveSignedMetadataField(t, nil, map[string]interface{}{"keys": []interface{}{entry}}, token); err == nil {
+		t.Error("signed_metadata: verified with a JWK whose x5c leaf key cannot be read")
 	}
 }
