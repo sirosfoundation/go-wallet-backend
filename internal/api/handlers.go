@@ -755,7 +755,7 @@ func (h *Handlers) DeletePermit(c *gin.Context) {
 		return
 	}
 	hashText := c.Param("hash")
-	hash, err := privatedata.ParsePermitHash(hashText)
+	hash, err := privatedata.ParseHashString(hashText)
 	if err != nil {
 		privatedata.WriteError(c.Writer, c.Request, err)
 		return

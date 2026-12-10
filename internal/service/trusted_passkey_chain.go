@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	cbor "github.com/fxamacker/cbor/v2"
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
+	"github.com/veraison/go-cose"
 	"go.uber.org/zap"
 	zapslog "go.uber.org/zap/exp/zapslog"
 )
@@ -61,36 +63,47 @@ func (emptyChainStorage) Steps(context.Context, string) ([][]byte, error) { retu
 func (emptyChainStorage) Append(context.Context, string, int, []byte) error { return nil }
 
 // validateFirstChainStep checks step as the first step of a new chain. On top
-// of the library's rules (which verify no signature on a first step), the
-// passkey being registered must be listed in the step and must have signed it.
+// of the library's rules, the passkey being registered must be listed in the
+// step and be one of its signers (the library verifies every signature).
 func validateFirstChainStep(ctx context.Context, step []byte, credentialID []byte) error {
 	chain := privatedata.NewTrustedPasskeyChain(emptyChainStorage{}, nil)
-	if err := chain.Append(ctx, "", step); err != nil {
+
+	err := chain.Append(ctx, "", step)
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidTrustedPasskeyChainStep, err)
 	}
 
 	// Append above has already unmarshaled both successfully.
-	var packed privatedata.PackedStep
+	var msg cose.SignMessage
 	var body privatedata.ParsedStepBody
-	if err := cbor.Unmarshal(step, &packed); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidTrustedPasskeyChainStep, err)
-	}
-	if err := cbor.Unmarshal(packed.Body, &body); err != nil {
+
+	err = cbor.Unmarshal(step, &msg)
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidTrustedPasskeyChainStep, err)
 	}
 
-	passkey := body.FindPasskey(credentialID)
-	if passkey == nil {
+	err = cbor.Unmarshal(msg.Payload, &body)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidTrustedPasskeyChainStep, err)
+	}
+
+	passkeys, err := privatedata.ParseStepPasskeys(body)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidTrustedPasskeyChainStep, err)
+	}
+
+	listed := slices.ContainsFunc(passkeys, func(p privatedata.StepPasskey) bool {
+		return bytes.Equal(p.CredentialID, credentialID)
+	})
+	if !listed {
 		return fmt.Errorf("%w: registered passkey not in step", ErrInvalidTrustedPasskeyChainStep)
 	}
 
-	for _, sig := range packed.Signatures {
-		if bytes.Equal(sig.CredentialId, credentialID) {
-			if err := passkey.VerifyChainSignature(privatedata.StepSignLabel, packed.Body, sig.Sig); err != nil {
-				return fmt.Errorf("%w: %w", ErrInvalidTrustedPasskeyChainStep, privatedata.ErrStepBadSignature)
-			}
+	for _, sig := range msg.Signatures {
+		if kid, ok := sig.Headers.Protected[cose.HeaderLabelKeyID].([]byte); ok && bytes.Equal(kid, credentialID) {
 			return nil
 		}
 	}
+
 	return fmt.Errorf("%w: step not signed by registered passkey", ErrInvalidTrustedPasskeyChainStep)
 }
