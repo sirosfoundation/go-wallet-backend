@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"sync"
 
 	"github.com/go-jose/go-jose/v4"
@@ -204,11 +203,8 @@ func newSigningKey(signer crypto.Signer) (*SigningKey, error) {
 		if k == nil {
 			return nil, fmt.Errorf("signer has a nil public key")
 		}
-		// The parameter set is the algorithm (RFC 9964).
+		// The parameter set is the algorithm (RFC 9964): ML-DSA-44, -65, -87.
 		alg = jose.SignatureAlgorithm(k.Parameters().String())
-		if !slices.Contains(TokenAlgorithms, alg) {
-			return nil, fmt.Errorf("unsupported ML-DSA parameter set %s: %w", alg, ErrUnsupportedSigningKey)
-		}
 	default:
 		return nil, fmt.Errorf("unsupported key type %T: %w", pub, ErrUnsupportedSigningKey)
 	}

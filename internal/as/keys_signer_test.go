@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -110,6 +111,10 @@ func TestNewSigningKey_Rejects(t *testing.T) {
 	assert.ErrorContains(t, err, "unsupported key type")
 	_, err = newSigningKey(nilPublicSigner{}) // signer exposing no public key
 	assert.Error(t, err)
+	_, err = newSigningKey(typedNilSigner{pub: (*mldsa.PublicKey)(nil)})
+	assert.ErrorContains(t, err, "nil public key")
+	_, err = newSigningKey(typedNilSigner{pub: (*ecdsa.PublicKey)(nil)})
+	assert.ErrorContains(t, err, "nil public key")
 	_, err = NewKeyManagerFromSigner(rk)
 	assert.Error(t, err)
 	_, err = newSigningKey(&fakeHSM{inner: &fakeShortEd{}})
@@ -119,6 +124,14 @@ func TestNewSigningKey_Rejects(t *testing.T) {
 // nilPublicSigner is a test-local signer whose Public() is nil; it behaves the
 // same in default and -tags pkcs11 builds (unlike signing.PKCS11Signer{}).
 type nilPublicSigner struct{}
+
+// typedNilSigner is a signer whose Public() is a nil pointer of a key type.
+type typedNilSigner struct{ pub crypto.PublicKey }
+
+func (s typedNilSigner) Public() crypto.PublicKey { return s.pub }
+func (typedNilSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("no key")
+}
 
 func (nilPublicSigner) Public() crypto.PublicKey { return nil }
 func (nilPublicSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
