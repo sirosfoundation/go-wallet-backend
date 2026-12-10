@@ -105,6 +105,24 @@ func TestSPOCPAuthorizer_DefaultRules(t *testing.T) {
 			shouldPass: true,
 		},
 		{
+			name:     "verifier-attestation with x5c",
+			tenantID: "default",
+			request: &gotrust.EvaluationRequest{
+				Subject: gotrust.Subject{
+					Type: "key",
+					ID:   "https://attester.example.com",
+				},
+				Resource: gotrust.Resource{
+					Type: "x5c",
+					ID:   "https://attester.example.com",
+				},
+				Action: &gotrust.Action{
+					Name: "verifier-attestation",
+				},
+			},
+			shouldPass: true,
+		},
+		{
 			name:     "resolution for DID",
 			tenantID: "default",
 			request: &gotrust.EvaluationRequest{
