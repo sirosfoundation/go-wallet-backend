@@ -4,6 +4,37 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.26.1:start -->
+## [v0.26.1] - 2026-12-10
+
+### Added
+
+- P-384 and P-521 elliptic curve support for JWKs, signing keys, and WebAuthn passkeys. The system now accepts ES384 and ES512 algorithms alongside ES256, enabling broader cryptographic flexibility for credentials and attestations. (#599, #600, #601)
+- ML-DSA (post-quantum) and ES512 access tokens via go-tokenauth v0.7.0. The authorization server now takes a P-521 or ML-DSA signing key next to P-256, P-384 and Ed25519. (#605)
+- Brainpool curve verification for ECDSA signatures. While Brainpool keys cannot be used for signing, the system now verifies signatures from external Brainpool keys for interoperability. (#599)
+- Signed issuer metadata now verifies with every algorithm `trust.jwt_algorithms` names: ECDSA, Ed25519, Ed448, ML-DSA and, where the list names it, Brainpool. A key the resolver cannot read no longer makes the rest of an issuer's key set unusable, so an issuer can publish a key of a new algorithm next to its current ones. (#604)
+
+### Security
+
+- go-tokenauth v0.6.2 and later: a key the authorization server has withdrawn stops verifying access tokens within one refresh interval for every tenant. Earlier versions kept such a key in use for tenants taken from the request. (#604)
+
+### Fixed
+
+- Issuer metadata validation now enforces stricter JWK and JWS rules: rejects `b64:false` encoding, validates that X.509 certificate chains (`x5c`) match their JWK, and submits only canonical JWK representations. (#604)
+- Android key attestation evidence is now rechecked against the current `key_algorithms` configuration when retrieved from storage, preventing stale attestations from bypassing updated policies. (#601)
+- FIDO2 attestation records excluded by `key_algorithms` are no longer counted as valid instance-key evidence. (#601)
+- JWK parsing now accepts only canonical member spellings and enforces full-width coordinate encoding for EC keys, rejecting malformed or ambiguous representations. (#599)
+- Authorization server startup in engine-only mode now correctly installs `trust.jwt_algorithms` configuration. (#599)
+- Provider key configuration errors now include actionable guidance when the authorization server cannot use a key due to algorithm mismatches. (#599)
+
+### Changed
+
+- Signing operations now derive the JWS algorithm directly from the signing key's properties rather than requiring separate configuration, simplifying key management. (#599, #600)
+- Algorithm-to-curve binding is now enforced: COSE algorithm identifiers (including fully specified ECDSA variants and Ed448) automatically imply their associated curve, reducing configuration ambiguity. (#601)
+- Dependency updates: go-cryptoutil v0.9.1, go-trust v0.33.0, ossf/scorecard-action and five Go modules in the go-deps group. (#568, #594, #604)
+- The documentation no longer describes WMP as served by this repository; WMP is served by siros-wallet-core. (#603)
+<!-- release-notes:v0.26.1:end -->
+
 <!-- release-notes:v0.26.0:start -->
 ## [v0.26.0] - 2026-12-08
 
