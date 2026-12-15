@@ -28,7 +28,7 @@ func TestGenerateDPoPKeyFor(t *testing.T) {
 		curve     elliptic.Curve
 	}{
 		"AS declares none":       {nil, elliptic.P256()},
-		"empty list":             {[]string{}, elliptic.P256()},
+		"declared empty list":    {[]string{}, nil},
 		"both, ES256 preferred":  {[]string{"ES384", "ES256"}, elliptic.P256()},
 		"ES256 among others":     {[]string{"RS256", "ES256"}, elliptic.P256()},
 		"ES384 only":             {[]string{"ES384"}, elliptic.P384()},
@@ -167,6 +167,7 @@ func TestEngineHeldDPoPKey_FollowsASMetadata(t *testing.T) {
 		"names both":      {`["ES256","ES384"]`, "ES256", "P-256"},
 		"names ES384":     {`["ES384"]`, "ES384", "P-384"},
 		"names neither":   {`["EdDSA"]`, "", ""},
+		"empty list":      {`[]`, "", ""},
 		"null is no list": {`null`, "ES256", "P-256"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -193,6 +194,44 @@ func TestEngineHeldDPoPKey_FollowsASMetadata(t *testing.T) {
 			relayed, err := parseDPoPPrivateKeyJWK(h.dpopJWKForRefreshToken(token))
 			require.NoError(t, err)
 			assert.True(t, h.dpopKey.Equal(relayed))
+		})
+	}
+}
+
+// A client that supplies its attestation up front settles legacy mode before
+// AS discovery; its DPoP key still follows the AS metadata.
+func TestEngineHeldDPoPKey_UpFrontAttestationFollowsASMetadata(t *testing.T) {
+	for name, tc := range map[string]struct{ algs, alg string }{
+		"names ES384":   {`["ES384"]`, "ES384"},
+		"member absent": {"", "ES256"},
+		"names neither": {`["EdDSA"]`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			as := newDPoPAlgsAS(t, tc.algs)
+			client := &clientAuthClient{}
+			h, _, cleanup := newClientAuthHandler(t, as.Client(), client)
+			defer cleanup()
+			// What Execute does for FlowStartMessage{ClientAttestation, ClientAttestationPoP}.
+			h.useSuppliedAttestation("wia.jwt", "pop.jwt")
+			assert.Nil(t, h.dpopKey, "no key before AS discovery")
+
+			// A pushed authorization request needs no DPoP proof and makes no key.
+			_, err := h.parClientAuth(context.Background())
+			require.NoError(t, err)
+			assert.Nil(t, h.dpopKey)
+
+			metadata := &IssuerMetadata{CredentialIssuer: as.URL, TokenEndpoint: as.URL + "/token"}
+			_, err = h.exchangePreAuthCode(context.Background(), metadata, "code", "")
+			if tc.alg == "" {
+				require.ErrorIs(t, err, errNoDPoPAlgorithm)
+				assert.Empty(t, as.proofs)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, as.proofs, 1)
+			assert.Equal(t, tc.alg, dpopProofParts(t, as.proofs[0])["alg"])
+			assert.False(t, h.dpopKeyDeferred)
+			assert.Empty(t, client.seen(), "the client is not probed")
 		})
 	}
 }

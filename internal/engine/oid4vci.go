@@ -54,7 +54,8 @@ type OID4VCIHandler struct {
 	attestationChallenge string                 // server-provided Client Attestation PoP challenge (attestation-based client auth)
 	challengeEndpoint    string                 // AS challenge endpoint for fetching attestation challenges
 	noClientAttestation  bool                   // the AS metadata says it does not take client attestation (see supportsClientAttestation)
-	dpopAlgs             []string               // the AS's dpop_signing_alg_values_supported; empty when it declares none
+	dpopAlgs             []string               // the AS's dpop_signing_alg_values_supported; nil when it declares none
+	dpopKeyDeferred      bool                   // legacy mode was settled before AS discovery: the key is generated at the first DPoP proof
 	asDocumentServed     bool                   // a matching AS document was served (token_endpoint guess is then forbidden)
 	asMetadataFetched    bool                   // AS metadata fetch attempted (see fetchOAuthMetadata)
 	redirectURI          string
@@ -499,11 +500,12 @@ func generateDPoPKey() (*ecdsa.PrivateKey, error) {
 }
 
 // generateDPoPKeyFor creates an ephemeral DPoP key for the first algorithm of
-// dpopKeyAlgorithms that supported names. An empty supported (the AS declares
-// no dpop_signing_alg_values_supported) gives a P-256 key.
+// dpopKeyAlgorithms that supported names. A nil supported (the AS declares no
+// dpop_signing_alg_values_supported) gives a P-256 key; a declared empty list
+// names no algorithm and is refused.
 func generateDPoPKeyFor(supported []string) (*ecdsa.PrivateKey, error) {
 	for _, a := range dpopKeyAlgorithms {
-		if len(supported) == 0 || slices.Contains(supported, a.alg) {
+		if supported == nil || slices.Contains(supported, a.alg) {
 			return ecdsa.GenerateKey(a.curve, rand.Reader)
 		}
 	}
@@ -1160,18 +1162,7 @@ func (h *OID4VCIHandler) Execute(ctx context.Context, msg *FlowStartMessage) err
 	//     is what resolveClientAuth tries first when neither of the above
 	//     applies; it falls back to 2 for clients without the action.
 	if msg.ClientAttestation != "" && msg.ClientAttestationPoP != "" {
-		h.attestationProvider = &TransportSuppliedAttestation{
-			WIA: msg.ClientAttestation,
-			PoP: msg.ClientAttestationPoP,
-			ID:  h.clientID,
-		}
-		// A client that pre-resolved its attestation signed the PoP with a
-		// key the engine cannot ask to sign DPoP proofs with, so the flow is
-		// a legacy one: engine-held DPoP key, replayed WIA + PoP.
-		if err := h.useLegacyClientAuth(); err != nil {
-			_ = h.Error(StepRequestingCredential, ErrCodeSignError, ErrCodeSignError.UserFacingMessage())
-			return err
-		}
+		h.useSuppliedAttestation(msg.ClientAttestation, msg.ClientAttestationPoP)
 		h.Logger.Info("using OAuth-Client-Attestation authentication (client-signed PoP)",
 			zap.String("issuer", offer.CredentialIssuer),
 			zap.String("client_id", h.clientID),
