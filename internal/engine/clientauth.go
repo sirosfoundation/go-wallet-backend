@@ -152,17 +152,35 @@ func (h *OID4VCIHandler) dpopSigner() dpopProofSigner {
 
 // useLegacyClientAuth settles the flow on legacy mode, generating the
 // engine-held DPoP key if the flow does not already have one (a renewal that
-// presented dpop_jwk does).
+// presented dpop_jwk does). The key is for an algorithm the AS metadata names
+// in dpop_signing_alg_values_supported, P-256 when it names none.
 func (h *OID4VCIHandler) useLegacyClientAuth() error {
 	h.clientAuthMode = clientAuthLegacy
+	return h.ensureDPoPKey()
+}
+
+// useSuppliedAttestation takes the WIA + PoP a client supplied up front. Such
+// a client signed the PoP with a key the engine cannot ask to sign DPoP proofs
+// with, so the flow is a legacy one: engine-held DPoP key, replayed WIA + PoP.
+// The key is generated at the first DPoP proof, once AS discovery has said
+// which algorithms the AS takes.
+func (h *OID4VCIHandler) useSuppliedAttestation(wia, pop string) {
+	h.attestationProvider = &TransportSuppliedAttestation{WIA: wia, PoP: pop, ID: h.clientID}
+	h.clientAuthMode = clientAuthLegacy
+	h.dpopKeyDeferred = true
+}
+
+// ensureDPoPKey generates the engine-held DPoP key unless the flow has one.
+func (h *OID4VCIHandler) ensureDPoPKey() error {
 	if h.dpopKey != nil {
 		return nil
 	}
-	key, err := generateDPoPKey()
+	key, err := generateDPoPKeyFor(h.dpopAlgs)
 	if err != nil {
 		return fmt.Errorf("failed to generate DPoP key: %w", err)
 	}
 	h.dpopKey = key
+	h.dpopKeyDeferred = false
 	return nil
 }
 
@@ -282,6 +300,11 @@ func (h *OID4VCIHandler) resolveLegacyClientAuth(ctx context.Context, needs clie
 		if tsa, ok := h.attestationProvider.(*TransportSuppliedAttestation); ok && tsa.Available() {
 			out.wia = tsa.WIA
 			out.pop = tsa.PoP
+		}
+	}
+	if needs.dpop && h.dpopKeyDeferred {
+		if err := h.ensureDPoPKey(); err != nil {
+			return out, err
 		}
 	}
 	if needs.dpop && h.dpopKey != nil {

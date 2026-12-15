@@ -686,7 +686,7 @@ func TestBlind_ClientDeclinesOptionalEncryptionProceedsInClear(t *testing.T) {
 func TestBlind_InvalidClientJWKFailsClosed(t *testing.T) {
 	good, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	require.NoError(t, err)
 	priv, _ := json.Marshal(jose.JSONWebKey{Key: good, Use: "enc"})
 	cases := map[string]func(jwk map[string]any) json.RawMessage{
@@ -695,7 +695,7 @@ func TestBlind_InvalidClientJWKFailsClosed(t *testing.T) {
 		"missing kty": func(j map[string]any) json.RawMessage { delete(j, "kty"); b, _ := json.Marshal(j); return b },
 		"private key": func(map[string]any) json.RawMessage { return priv },
 		"wrong curve": func(map[string]any) json.RawMessage {
-			b, _ := json.Marshal(jose.JSONWebKey{Key: &p384.PublicKey})
+			b, _ := json.Marshal(jose.JSONWebKey{Key: &p521.PublicKey})
 			return b
 		},
 		"use sig":            func(j map[string]any) json.RawMessage { j["use"] = "sig"; b, _ := json.Marshal(j); return b },

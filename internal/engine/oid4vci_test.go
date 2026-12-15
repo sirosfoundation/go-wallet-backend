@@ -3616,8 +3616,13 @@ func TestDPoPPrivateKeyJWK_RoundTrip(t *testing.T) {
 }
 
 func TestParseDPoPPrivateKeyJWK_RejectsWrongCurve(t *testing.T) {
-	_, err := parseDPoPPrivateKeyJWK(`{"kty":"EC","crv":"P-384","x":"AA","y":"AA","d":"AA"}`)
-	assert.Error(t, err)
+	for _, doc := range []string{
+		`{"kty":"EC","crv":"P-521","x":"AA","y":"AA","d":"AA"}`,
+		`{"kty":"OKP","crv":"P-256","x":"AA","d":"AA"}`,
+	} {
+		_, err := parseDPoPPrivateKeyJWK(doc)
+		assert.ErrorContains(t, err, "unsupported kty/crv", doc)
+	}
 }
 
 func TestParseDPoPPrivateKeyJWK_RejectsInvalidJSON(t *testing.T) {

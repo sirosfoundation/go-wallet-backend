@@ -29,6 +29,14 @@ type clientAuthClient struct {
 	respond func(req SignRequestMessage) SignResponseMessage
 	// silent makes the client never answer, to exercise the probe timeout.
 	silent bool
+	// flowErrors are the flow_error messages the engine sent, raw.
+	flowErrors []string
+}
+
+func (c *clientAuthClient) seenFlowErrors() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.flowErrors...)
 }
 
 func (c *clientAuthClient) seen() []SignRequestMessage {
@@ -53,6 +61,11 @@ func newClientAuthHandler(t *testing.T, httpClient *http.Client, client *clientA
 			}
 			var probe struct {
 				Type MessageType `json:"type"`
+			}
+			if json.Unmarshal(data, &probe) == nil && probe.Type == TypeFlowError {
+				client.mu.Lock()
+				client.flowErrors = append(client.flowErrors, string(data))
+				client.mu.Unlock()
 			}
 			if json.Unmarshal(data, &probe) != nil || probe.Type != TypeSignRequest {
 				continue // progress etc.
