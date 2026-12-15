@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
@@ -173,7 +174,8 @@ func TestEngineHeldDPoPKey_FollowsASMetadata(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			as := newDPoPAlgsAS(t, tc.algs)
 			// A client that holds no key: the engine generates one.
-			h, _, cleanup := newClientAuthHandler(t, as.Client(), &clientAuthClient{})
+			client := &clientAuthClient{}
+			h, _, cleanup := newClientAuthHandler(t, as.Client(), client)
 			defer cleanup()
 
 			metadata := &IssuerMetadata{CredentialIssuer: as.URL, TokenEndpoint: as.URL + "/token"}
@@ -182,9 +184,17 @@ func TestEngineHeldDPoPKey_FollowsASMetadata(t *testing.T) {
 				require.ErrorIs(t, err, errNoDPoPAlgorithm)
 				assert.Empty(t, as.proofs, "no token request without a usable DPoP key")
 				assert.Nil(t, h.dpopKey)
+				// The client is told, once, why the flow ended.
+				require.Eventually(t, func() bool { return len(client.seenFlowErrors()) > 0 }, 2*time.Second, 10*time.Millisecond)
+				time.Sleep(50 * time.Millisecond)
+				errs := client.seenFlowErrors()
+				require.Len(t, errs, 1)
+				assert.Contains(t, errs[0], string(ErrCodeTokenError))
+				assert.Contains(t, errs[0], "DPoP signing algorithm")
 				return
 			}
 			require.NoError(t, err)
+			assert.Empty(t, client.seenFlowErrors())
 			require.Len(t, as.proofs, 1)
 			header := dpopProofParts(t, as.proofs[0])
 			assert.Equal(t, tc.alg, header["alg"])

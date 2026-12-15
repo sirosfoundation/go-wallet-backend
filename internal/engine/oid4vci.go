@@ -2395,6 +2395,15 @@ func (h *OID4VCIHandler) doTokenExchange(ctx context.Context, metadata *IssuerMe
 	for attempt := 0; attempt < maxTokenAttempts; attempt++ {
 		resp, err := h.sendTokenRequest(ctx, metadata, tokenEndpoint, setGrantParams)
 		if err != nil {
+			// No caller reports a token exchange failure, so the client
+			// hears of it here. The text is fixed, except for the DPoP
+			// algorithm mismatch, whose message names no secret.
+			msg := ErrCodeTokenError.UserFacingMessage()
+			if errors.Is(err, errNoDPoPAlgorithm) {
+				msg = errNoDPoPAlgorithm.Error()
+			}
+			h.Logger.Debug(logContext+" request failed", zap.Error(err))
+			_ = h.Error(StepExchangingToken, ErrCodeTokenError, msg)
 			return nil, err
 		}
 
