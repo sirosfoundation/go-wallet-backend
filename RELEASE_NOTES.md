@@ -7,16 +7,18 @@
 <!-- release-notes:v0.26.3:start -->
 ## [v0.26.3] - 2026-12-15
 
+### Security
+- Go 1.27.5 and golang.org/x/net v0.64.0, which clear GO-2026-7049, GO-2026-7051 and GO-2026-7052 in net/http. (#616)
+
 ### Added
-- P-384 support for DPoP keys and response-encryption keys, enabling cryptographic agility beyond ES256 (#615)
+- The OID4VCI engine reads `dpop_signing_alg_values_supported` from the authorization server metadata. An engine-held DPoP key is P-256 when the server names ES256 or declares no list, and P-384 when it names ES384 without ES256. A list that names neither ends the flow with a `TOKEN_ERROR` naming the cause. A renewal can present a P-384 `dpop_jwk`. (#614, #615)
+- Blind credential-response encryption accepts a P-384 client key next to P-256. (#614, #615)
 
 ### Fixed
-- DPoP key generation now occurs after AS discovery, ensuring proper algorithm selection based on server capabilities; empty algorithm lists are now rejected (#615)
-- Token request failures are now properly reported to the client instead of being silently swallowed (#615)
-- Updated to Go 1.27.5 and golang.org/x/net v0.64.0 to address security vulnerabilities (#616)
+- A token request that cannot be built or sent now ends the flow with a `flow_error` (`TOKEN_ERROR`); the client was left waiting before. (#615)
 
 ### Changed
-- Dependency updates including go-trust v0.34.1 and other Go modules (#617, #618)
+- Dependency updates: go-trust v0.34.1, go-cryptoutil v0.10.0, g119612 v0.8.8, go-tokenauth v0.7.1, golang.org/x/net v0.65.0, kin-openapi v0.154.0 and gematik brainpool v1.4.2. (#617, #618)
 <!-- release-notes:v0.26.3:end -->
 
 <!-- release-notes:v0.26.2:start -->
