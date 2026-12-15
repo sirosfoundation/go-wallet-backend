@@ -27,6 +27,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/issuermetadata"
+	"github.com/sirosfoundation/go-wallet-backend/pkg/jwk"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
 )
@@ -53,6 +54,7 @@ type OID4VCIHandler struct {
 	attestationChallenge string                 // server-provided Client Attestation PoP challenge (attestation-based client auth)
 	challengeEndpoint    string                 // AS challenge endpoint for fetching attestation challenges
 	noClientAttestation  bool                   // the AS metadata says it does not take client attestation (see supportsClientAttestation)
+	dpopAlgs             []string               // the AS's dpop_signing_alg_values_supported; empty when it declares none
 	asDocumentServed     bool                   // a matching AS document was served (token_endpoint guess is then forbidden)
 	asMetadataFetched    bool                   // AS metadata fetch attempted (see fetchOAuthMetadata)
 	redirectURI          string
@@ -139,6 +141,9 @@ type oauthServerMetadata struct {
 	codeChallengeMethodsDeclared               bool
 	TokenEndpointAuthMethodsSupported          []string `json:"token_endpoint_auth_methods_supported"`
 	tokenEndpointAuthMethodsDeclared           bool
+	// DPoPSigningAlgValuesSupported is the JWS algorithms the AS takes for
+	// DPoP proofs (RFC 9449 section 5.1).
+	DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported"`
 }
 
 // clientAuthAttestation is the client authentication method name of
@@ -159,6 +164,7 @@ func (m *oauthServerMetadata) UnmarshalJSON(data []byte) error {
 		ChallengeEndpoint                          string    `json:"challenge_endpoint"`
 		CodeChallengeMethodsSupported              *[]string `json:"code_challenge_methods_supported"`
 		TokenEndpointAuthMethodsSupported          *[]string `json:"token_endpoint_auth_methods_supported"`
+		DPoPSigningAlgValuesSupported              []string  `json:"dpop_signing_alg_values_supported"`
 	}
 	var aux alias
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -175,6 +181,7 @@ func (m *oauthServerMetadata) UnmarshalJSON(data []byte) error {
 	if aux.CodeChallengeMethodsSupported != nil {
 		m.CodeChallengeMethodsSupported = *aux.CodeChallengeMethodsSupported
 	}
+	m.DPoPSigningAlgValuesSupported = aux.DPoPSigningAlgValuesSupported
 	m.tokenEndpointAuthMethodsDeclared = aux.TokenEndpointAuthMethodsSupported != nil
 	if aux.TokenEndpointAuthMethodsSupported != nil {
 		m.TokenEndpointAuthMethodsSupported = *aux.TokenEndpointAuthMethodsSupported
@@ -468,9 +475,50 @@ func (c *CredentialResponseEncryptionConfig) supportsEnc(enc string) bool {
 	return false
 }
 
+// dpopKeyAlgorithm is a JWS algorithm of an engine-held DPoP key.
+type dpopKeyAlgorithm struct {
+	alg    string
+	curve  elliptic.Curve
+	method jwt.SigningMethod
+}
+
+// dpopKeyAlgorithms are the algorithms an engine-held DPoP key signs with, in
+// order of preference, each with the curve of its key.
+var dpopKeyAlgorithms = []dpopKeyAlgorithm{
+	{"ES256", elliptic.P256(), jwt.SigningMethodES256},
+	{"ES384", elliptic.P384(), jwt.SigningMethodES384},
+}
+
+// errNoDPoPAlgorithm reports an AS whose dpop_signing_alg_values_supported
+// names no algorithm an engine-held key signs with.
+var errNoDPoPAlgorithm = errors.New("authorization server supports no DPoP signing algorithm of the engine (ES256, ES384)")
+
 // generateDPoPKey creates an ephemeral P-256 key pair for DPoP proofs (RFC 9449).
 func generateDPoPKey() (*ecdsa.PrivateKey, error) {
-	return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return generateDPoPKeyFor(nil)
+}
+
+// generateDPoPKeyFor creates an ephemeral DPoP key for the first algorithm of
+// dpopKeyAlgorithms that supported names. An empty supported (the AS declares
+// no dpop_signing_alg_values_supported) gives a P-256 key.
+func generateDPoPKeyFor(supported []string) (*ecdsa.PrivateKey, error) {
+	for _, a := range dpopKeyAlgorithms {
+		if len(supported) == 0 || slices.Contains(supported, a.alg) {
+			return ecdsa.GenerateKey(a.curve, rand.Reader)
+		}
+	}
+	return nil, errNoDPoPAlgorithm
+}
+
+// dpopSigningMethod returns the JWS algorithm of a DPoP key, which its curve
+// decides.
+func dpopSigningMethod(key *ecdsa.PrivateKey) (jwt.SigningMethod, error) {
+	for _, a := range dpopKeyAlgorithms {
+		if key.Curve == a.curve {
+			return a.method, nil
+		}
+	}
+	return nil, errors.New("unsupported DPoP key curve")
 }
 
 // dpopPrivateKeyJWK exports the DPoP key as a private JWK so the client can
@@ -511,38 +559,36 @@ func parseDPoPPrivateKeyJWK(jwkJSON string) (*ecdsa.PrivateKey, error) {
 	if err := json.Unmarshal([]byte(jwkJSON), &raw); err != nil {
 		return nil, fmt.Errorf("parseDPoPPrivateKeyJWK: invalid JSON: %w", err)
 	}
-	if raw.Kty != "EC" || raw.Crv != "P-256" {
+	var curve elliptic.Curve
+	for _, a := range dpopKeyAlgorithms {
+		if raw.Kty == "EC" && raw.Crv == jwk.NameForCurve(a.curve) {
+			curve = a.curve
+		}
+	}
+	if curve == nil {
 		return nil, fmt.Errorf("parseDPoPPrivateKeyJWK: unsupported kty/crv %q/%q", raw.Kty, raw.Crv)
 	}
 	d, err := base64.RawURLEncoding.DecodeString(raw.D)
 	if err != nil {
 		return nil, fmt.Errorf("parseDPoPPrivateKeyJWK: invalid d: %w", err)
 	}
-	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d)
+	priv, err := ecdsa.ParseRawPrivateKey(curve, d)
 	if err != nil {
 		return nil, fmt.Errorf("parseDPoPPrivateKeyJWK: invalid key material: %w", err)
 	}
 	return priv, nil
 }
 
-// ecPublicKeyJWK returns the JWK representation of an ECDSA P-256 public key as a map.
+// ecPublicKeyJWK returns the public JWK of a DPoP key (P-256 or P-384) as a map.
 func ecPublicKeyJWK(pub *ecdsa.PublicKey) (map[string]interface{}, error) {
-	// ECDH conversion gives us the raw uncompressed point bytes
-	ecdhKey, err := pub.ECDH()
+	if pub == nil || !slices.ContainsFunc(dpopKeyAlgorithms, func(a dpopKeyAlgorithm) bool { return a.curve == pub.Curve }) {
+		return nil, errors.New("ecPublicKeyJWK: unsupported DPoP key curve")
+	}
+	fields, err := jwk.FromPublicKey(pub)
 	if err != nil {
-		return nil, fmt.Errorf("ecPublicKeyJWK: failed to convert to ECDH key: %w", err)
+		return nil, fmt.Errorf("ecPublicKeyJWK: %w", err)
 	}
-	// ECDH PublicKey.Bytes() returns the uncompressed point: 0x04 || x (32 bytes) || y (32 bytes)
-	raw := ecdhKey.Bytes()
-	if len(raw) != 65 {
-		return nil, fmt.Errorf("ecPublicKeyJWK: unexpected raw key length %d (expected 65)", len(raw))
-	}
-	return map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   base64.RawURLEncoding.EncodeToString(raw[1:33]),
-		"y":   base64.RawURLEncoding.EncodeToString(raw[33:65]),
-	}, nil
+	return fields, nil
 }
 
 // createDPoPProof creates a DPoP proof JWT per RFC 9449 §4.2.
@@ -564,13 +610,17 @@ func createDPoPProof(key *ecdsa.PrivateKey, htm, htu, accessToken, nonce string)
 		claims["nonce"] = nonce
 	}
 
-	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
-	tok.Header["typ"] = "dpop+jwt"
-	jwk, err := ecPublicKeyJWK(&key.PublicKey)
+	method, err := dpopSigningMethod(key)
 	if err != nil {
 		return "", err
 	}
-	tok.Header["jwk"] = jwk
+	tok := jwt.NewWithClaims(method, claims)
+	tok.Header["typ"] = "dpop+jwt"
+	pubJWK, err := ecPublicKeyJWK(&key.PublicKey)
+	if err != nil {
+		return "", err
+	}
+	tok.Header["jwk"] = pubJWK
 
 	return tok.SignedString(key)
 }
@@ -1504,12 +1554,12 @@ func (h *OID4VCIHandler) dpopJWKForRefreshToken(token *TokenResponse) string {
 	if token.RefreshToken == "" || h.dpopKey == nil {
 		return ""
 	}
-	jwk, err := dpopPrivateKeyJWK(h.dpopKey)
+	keyJWK, err := dpopPrivateKeyJWK(h.dpopKey)
 	if err != nil {
 		h.Logger.Warn("failed to export DPoP key for refresh_token relay", zap.Error(err))
 		return ""
 	}
-	return jwk
+	return keyJWK
 }
 
 // registerNotificationContext captures the ephemeral state needed to forward an
@@ -2549,6 +2599,7 @@ func (h *OID4VCIHandler) fetchOAuthMetadata(ctx context.Context, metadata *Issue
 	}
 	h.asDocumentServed = true
 	h.noClientAttestation = !oauthMeta.supportsClientAttestation()
+	h.dpopAlgs = oauthMeta.DPoPSigningAlgValuesSupported
 	// Remember the challenge endpoint for attestation-PoP challenge retrieval.
 	if oauthMeta.ChallengeEndpoint != "" {
 		h.challengeEndpoint = oauthMeta.ChallengeEndpoint

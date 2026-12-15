@@ -112,7 +112,7 @@ func (h *OID4VCIHandler) negotiateResponseEncryption(metadata *IssuerMetadata, c
 
 // clientResponseEncryptionJWK validates the public JWK the client returned for
 // response encryption and returns the form the engine sends to the issuer.
-// The engine accepts only a public EC P-256 key; it rebuilds the JWK from the
+// The engine accepts only a public EC P-256 or P-384 key; it rebuilds the JWK from the
 // parsed key so that nothing but the key and the negotiated alg/use is
 // forwarded. Errors never include key material.
 func clientResponseEncryptionJWK(raw json.RawMessage, alg string) (json.RawMessage, error) {
@@ -124,8 +124,8 @@ func clientResponseEncryptionJWK(raw json.RawMessage, alg string) (json.RawMessa
 		return nil, errors.New("client returned a private response-encryption JWK")
 	}
 	pub, ok := jwk.Key.(*ecdsa.PublicKey)
-	if !ok || pub == nil || pub.Curve != elliptic.P256() {
-		return nil, errors.New("client response-encryption JWK is not a P-256 EC key")
+	if !ok || pub == nil || (pub.Curve != elliptic.P256() && pub.Curve != elliptic.P384()) {
+		return nil, errors.New("client response-encryption JWK is not a P-256 or P-384 EC key")
 	}
 	if jwk.Use != "" && jwk.Use != "enc" {
 		return nil, errors.New("client response-encryption JWK is not for encryption")

@@ -61,6 +61,7 @@ read what it relays (OID4VCI section 13.4 covers this setup). The honest-but-cur
    public JWK as `credential_response_encryption_jwk` in the `sign_response`
    (`{kty:"EC", crv:"P-256", x, y, use:"enc", alg}`). Absent means declined; if
    `required` is true the engine fails the issuance.
+   The engine accepts a public P-256 or P-384 key and refuses any other.
 3. The engine puts the JWK in the credential request's
    `credential_response_encryption` (the request is itself encrypted to the
    issuer's key where the issuer requires it) and sends it.

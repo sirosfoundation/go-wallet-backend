@@ -152,13 +152,14 @@ func (h *OID4VCIHandler) dpopSigner() dpopProofSigner {
 
 // useLegacyClientAuth settles the flow on legacy mode, generating the
 // engine-held DPoP key if the flow does not already have one (a renewal that
-// presented dpop_jwk does).
+// presented dpop_jwk does). The key is for an algorithm the AS metadata names
+// in dpop_signing_alg_values_supported, P-256 when it names none.
 func (h *OID4VCIHandler) useLegacyClientAuth() error {
 	h.clientAuthMode = clientAuthLegacy
 	if h.dpopKey != nil {
 		return nil
 	}
-	key, err := generateDPoPKey()
+	key, err := generateDPoPKeyFor(h.dpopAlgs)
 	if err != nil {
 		return fmt.Errorf("failed to generate DPoP key: %w", err)
 	}
