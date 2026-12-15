@@ -4,6 +4,21 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.26.3:start -->
+## [v0.26.3] - 2026-12-15
+
+### Added
+- P-384 support for DPoP keys and response-encryption keys, enabling cryptographic agility beyond ES256 (#615)
+
+### Fixed
+- DPoP key generation now occurs after AS discovery, ensuring proper algorithm selection based on server capabilities; empty algorithm lists are now rejected (#615)
+- Token request failures are now properly reported to the client instead of being silently swallowed (#615)
+- Updated to Go 1.27.5 and golang.org/x/net v0.64.0 to address security vulnerabilities (#616)
+
+### Changed
+- Dependency updates including go-trust v0.34.1 and other Go modules (#617, #618)
+<!-- release-notes:v0.26.3:end -->
+
 <!-- release-notes:v0.26.2:start -->
 ## [v0.26.2] - 2026-12-10
 
