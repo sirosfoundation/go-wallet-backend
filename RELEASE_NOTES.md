@@ -4,6 +4,14 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.26.4:start -->
+## [v0.26.4] - 2026-12-16
+
+### Changed
+- Updated base Alpine Linux image from 3.24 to 3.25 (#612)
+- Pinned go-trust dependency to v0.34.2 (#620)
+<!-- release-notes:v0.26.4:end -->
+
 <!-- release-notes:v0.26.3:start -->
 ## [v0.26.3] - 2026-12-15
 
