@@ -8,8 +8,11 @@
 ## [v0.26.4] - 2026-12-16
 
 ### Changed
-- Updated base Alpine Linux image from 3.24 to 3.25 (#612)
-- Pinned go-trust dependency to v0.34.2 (#620)
+- The wallet-admin runtime image is based on Alpine 3.25 (#612)
+- Pinned go-trust v0.34.2, which brings g119612 v0.8.9 and go-cryptoutil/pkcs11pool v0.12.0 (#620)
+
+### Security
+- The PKCS#11 signer refuses an empty key selector and a key label that matches more than one key on the token (pkcs11pool v0.12.0, #620)
 <!-- release-notes:v0.26.4:end -->
 
 <!-- release-notes:v0.26.3:start -->
