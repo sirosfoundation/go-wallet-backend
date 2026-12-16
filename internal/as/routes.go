@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
@@ -231,26 +232,50 @@ type mongoDatabaseProvider interface {
 	Database() *mongo.Database
 }
 
+// postgresPoolProvider is implemented by the PostgreSQL storage backend.
+type postgresPoolProvider interface {
+	PGXPool() *pgxpool.Pool
+}
+
 // newSessionStore picks the SessionStore for cfg.SessionStore: "memory",
-// "mongodb", or "auto" (the default when empty) for "mongodb when the backend
-// is MongoDB, else memory".
+// "mongodb", "postgres", or "auto" (the default when empty) for the shared
+// database backend when available, else memory.
 func newSessionStore(ctx context.Context, cfg *config.ASConfig, store storage.Store, logger *zap.Logger) (SessionStore, error) {
 	dbp, hasMongo := store.(mongoDatabaseProvider)
+	pgp, hasPostgres := store.(postgresPoolProvider)
 	switch cfg.SessionStore {
 	case "", "auto":
+		if hasPostgres {
+			pgStore, err := NewPostgresSessionStore(ctx, pgp.PGXPool())
+			if err != nil {
+				return nil, fmt.Errorf("as.session_store: %w", err)
+			}
+			logger.Info("AS sessions: PostgreSQL store")
+			return pgStore, nil
+		}
 		if !hasMongo {
-			logger.Info("AS sessions: in-memory store (storage backend is not MongoDB; sessions do not survive restarts)")
+			logger.Info("AS sessions: in-memory store (storage backend is not MongoDB/PostgreSQL; sessions do not survive restarts)")
 			return newMemorySessionStoreWithCleanup(ctx), nil
 		}
 	case "memory":
 		logger.Info("AS sessions: in-memory store (as.session_store=memory; sessions do not survive restarts)")
 		return newMemorySessionStoreWithCleanup(ctx), nil
+	case "postgres":
+		if !hasPostgres {
+			return nil, fmt.Errorf("as.session_store=postgres requires the PostgreSQL storage backend")
+		}
+		pgStore, err := NewPostgresSessionStore(ctx, pgp.PGXPool())
+		if err != nil {
+			return nil, fmt.Errorf("as.session_store: %w", err)
+		}
+		logger.Info("AS sessions: PostgreSQL store")
+		return pgStore, nil
 	case "mongodb":
 		if !hasMongo {
 			return nil, fmt.Errorf("as.session_store=mongodb requires the MongoDB storage backend")
 		}
 	default:
-		return nil, fmt.Errorf("as.session_store: unknown value %q (memory, mongodb, or auto)", cfg.SessionStore)
+		return nil, fmt.Errorf("as.session_store: unknown value %q (memory, mongodb, postgres, or auto)", cfg.SessionStore)
 	}
 	mongoStore, err := NewMongoSessionStore(ctx, dbp.Database())
 	if err != nil {

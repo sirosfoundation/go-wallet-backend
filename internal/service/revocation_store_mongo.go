@@ -151,21 +151,31 @@ func NewRevocationStore(ctx context.Context, cfg config.TokenBlacklistConfig, st
 		return nil, nil
 	}
 	dbp, hasMongo := store.(databaseProvider)
+	pgp, hasPostgres := store.(postgresPoolProvider)
+	hasShared := hasMongo || hasPostgres
 	switch cfg.Backend {
 	case "":
-		if !hasMongo {
-			logger.Info("Token revocation: in-memory store (storage backend is not MongoDB; revocations are per process and lost on restart)")
+		if !hasShared {
+			logger.Info("Token revocation: in-memory store (storage backend is not MongoDB/PostgreSQL; revocations are per process and lost on restart)")
 			return nil, nil
 		}
 	case config.TokenBlacklistBackendMemory:
 		logger.Info("Token revocation: in-memory store (security.token_blacklist.backend=memory; revocations are per process and lost on restart)")
 		return nil, nil
 	case config.TokenBlacklistBackendStorage:
-		if !hasMongo {
-			return nil, errors.New("security.token_blacklist.backend=storage requires the MongoDB storage backend")
+		if !hasShared {
+			return nil, errors.New("security.token_blacklist.backend=storage requires a shared storage backend (mongodb or postgres)")
 		}
 	default:
 		return nil, fmt.Errorf("security.token_blacklist.backend: unknown value %q (memory or storage)", cfg.Backend)
+	}
+	if hasPostgres {
+		rs, err := NewPostgresRevocationStore(ctx, pgp.PGXPool())
+		if err != nil {
+			return nil, err
+		}
+		logger.Info("Token revocation: PostgreSQL store (shared by replicas, survives restarts)")
+		return rs, nil
 	}
 	rs, err := NewMongoRevocationStore(ctx, dbp.Database())
 	if err != nil {
