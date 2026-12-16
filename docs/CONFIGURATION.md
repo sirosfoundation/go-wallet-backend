@@ -82,7 +82,7 @@ Environment prefix: `WALLET_STORAGE`
 
 | YAML Key | Env Variable | Type | Description |
 |----------|-------------|------|-------------|
-| `storage.type` | `WALLET_STORAGE_TYPE` | string | memory, sqlite, mongodb |
+| `storage.type` | `WALLET_STORAGE_TYPE` | string | memory, sqlite, mongodb, postgres |
 | `storage.sqlite.path` | `WALLET_STORAGE_SQLITE_DB_PATH` | string |  |
 | `storage.mongodb.uri` | `WALLET_STORAGE_MONGODB_URI` | string |  |
 | `storage.mongodb.database` | `WALLET_STORAGE_MONGODB_DATABASE` | string |  |
@@ -92,6 +92,22 @@ Environment prefix: `WALLET_STORAGE`
 | `storage.mongodb.ca_path` | `WALLET_STORAGE_MONGODB_CA_PATH` | string | Path to CA certificate for server verification |
 | `storage.mongodb.cert_path` | `WALLET_STORAGE_MONGODB_CERT_PATH` | string | Path to client certificate for mTLS |
 | `storage.mongodb.key_path` | `WALLET_STORAGE_MONGODB_KEY_PATH` | string | Path to client key for mTLS |
+| `storage.postgres.dsn` | `WALLET_STORAGE_POSTGRES_DSN` | string | Full PostgreSQL connection URI (alternative to discrete host/port/user/database fields) |
+| `storage.postgres.host` | `WALLET_STORAGE_POSTGRES_HOST` | string | PostgreSQL server hostname (used when dsn is empty) |
+| `storage.postgres.port` | `WALLET_STORAGE_POSTGRES_PORT` | integer | PostgreSQL server port (default: 5432) |
+| `storage.postgres.user` | `WALLET_STORAGE_POSTGRES_USER` | string | PostgreSQL username |
+| `storage.postgres.password` | `WALLET_STORAGE_POSTGRES_PASSWORD` | string | PostgreSQL password |
+| `storage.postgres.password_path` | `WALLET_STORAGE_POSTGRES_PASSWORD_PATH` | string | Path to file containing PostgreSQL password |
+| `storage.postgres.database` | `WALLET_STORAGE_POSTGRES_DATABASE` | string | PostgreSQL database name (default: wallet) |
+| `storage.postgres.schema` | `WALLET_STORAGE_POSTGRES_SCHEMA` | string | Dedicated PostgreSQL schema name (auto-created if absent) |
+| `storage.postgres.ssl_mode` | `WALLET_STORAGE_POSTGRES_SSL_MODE` | string | TLS mode: disable, allow, prefer, require, verify-ca, verify-full |
+| `storage.postgres.ca_path` | `WALLET_STORAGE_POSTGRES_CA_PATH` | string | Path to CA certificate for server verification |
+| `storage.postgres.cert_path` | `WALLET_STORAGE_POSTGRES_CERT_PATH` | string | Path to client certificate for mTLS |
+| `storage.postgres.key_path` | `WALLET_STORAGE_POSTGRES_KEY_PATH` | string | Path to client key for mTLS |
+| `storage.postgres.max_open_conns` | `WALLET_STORAGE_POSTGRES_MAX_OPEN_CONNS` | integer | Maximum open pool connections (default: 25) |
+| `storage.postgres.max_idle_conns` | `WALLET_STORAGE_POSTGRES_MAX_IDLE_CONNS` | integer | Minimum idle pool connections (default: 2) |
+| `storage.postgres.timeout` | `WALLET_STORAGE_POSTGRES_TIMEOUT` | integer | Connect/ping timeout in seconds (default: 10) |
+| `storage.postgres.query_exec_mode` | `WALLET_STORAGE_POSTGRES_QUERY_EXEC_MODE` | string | pgx query exec mode (e.g. simple_protocol for PgBouncer transaction pooling) |
 
 ## logging
 
@@ -134,7 +150,7 @@ Environment prefix: `WALLET_AS`
 | `as.audiences` | `WALLET_AS_AUDIENCES` | string list | Audiences lists the accepted audience values for token validation. Tokens must contain at least one of these in their "aud" claim. Required when AS is enabled, but an empty list is filled with the documented defaults ("wallet-backend", "wallet-engine", "wallet-registry") before validation, so configs that never set it keep working. Validate() rejects an empty list only if that defaulting was skipped. go-tokenauth v0.5.0 made this mandatory at the validator level too (both its validation paths now refuse to validate at all when their own configured Audiences is empty, closing a fail-open audience-confusion gap - a deployment upgraded past that version with no audiences configured would otherwise reject every request silently at runtime instead of failing to start). Documented values: "wallet-backend", "wallet-engine", "wallet-registry". |
 | `as.rules_dir` | `WALLET_AS_RULES_DIR` | string | RulesDir is the path to a directory containing SPOCP policy rule files. |
 | `as.session_ttl` | `WALLET_AS_SESSION_TTL` | duration | SessionTTL is the maximum session lifetime before re-authentication. Default: 24h |
-| `as.session_store` | `WALLET_AS_SESSION_STORE` | string | SessionStore selects where AS sessions (the cookie-bound server-side sessions that mint access tokens) are kept: "mongodb", "memory" or "auto". "auto" (the default when empty) means "mongodb" when the storage backend is MongoDB and "memory" otherwise. Memory sessions are lost on restart and are not shared between instances; use "mongodb" for high availability. |
+| `as.session_store` | `WALLET_AS_SESSION_STORE` | string | SessionStore selects where AS sessions (the cookie-bound server-side sessions that mint access tokens) are kept: "mongodb", "postgres", "memory" or "auto". "auto" (the default when empty) means "mongodb" when the storage backend is MongoDB, "postgres" when it is PostgreSQL, and "memory" otherwise. Memory sessions are lost on restart and are not shared between instances; use "mongodb" or "postgres" for high availability. |
 | `as.default_max_tac` | `WALLET_AS_DEFAULT_MAX_TAC` | string | DefaultMaxTAC is the default maximum TAC for sessions created via passkey auth. Admin sessions (e.g. via OIDC) may get a different MaxTAC per policy. It is also what /auth/token issues when no tac is requested. Default: "rwlid" (read, write, list, insert, delete): adding a passkey needs i, and removing a passkey or deleting the account needs d. Delegation (k) and admin (a) are never granted by default. |
 | `as.legacy.enabled` | `WALLET_AS_LEGACY_ENABLED` | boolean | REMOVED. true makes startup fail; false is ignored with a startup warning. A pointer so that unset and explicit false differ. |
 | `as.legacy.deprecation_header` | `WALLET_AS_LEGACY_DEPRECATION_HEADER` | boolean | REMOVED and ignored (startup warning). |
@@ -282,7 +298,7 @@ Environment prefix: `WALLET_SECURITY`
 | `security.challenge_cleanup.interval_seconds` | `WALLET_SECURITY_CHALLENGE_CLEANUP_INTERVAL_SECONDS` | integer | IntervalSeconds is how often to run cleanup (in seconds) Default: 300 (5 minutes) |
 | `security.token_blacklist.enabled` | `WALLET_SECURITY_TOKEN_BLACKLIST_ENABLED` | boolean | Enabled controls whether token blacklist checking is active |
 | `security.token_blacklist.cleanup_interval_seconds` | `WALLET_SECURITY_TOKEN_BLACKLIST_CLEANUP_INTERVAL_SECONDS` | integer | CleanupIntervalSeconds is how often to clean up expired blacklist entries Default: 3600 (1 hour) |
-| `security.token_blacklist.backend` | `WALLET_SECURITY_TOKEN_BLACKLIST_BACKEND` | string | Backend selects where revoked access-token jtis and revoked users are kept: "memory" (per process; lost on restart, not seen by other replicas) or "storage" (the MongoDB storage backend; shared by all replicas and survives restarts). Empty means "storage" when storage.type is mongodb and "memory" otherwise. |
+| `security.token_blacklist.backend` | `WALLET_SECURITY_TOKEN_BLACKLIST_BACKEND` | string | Backend selects where revoked access-token jtis and revoked users are kept: "memory" (per process; lost on restart, not seen by other replicas) or "storage" (the shared MongoDB or PostgreSQL storage backend; shared by all replicas and survives restarts). Empty means "storage" when storage.type is mongodb or postgres and "memory" otherwise. |
 | `security.webauthn.attestation_conveyance` | `WALLET_SECURITY_WEBAUTHN_ATTESTATION_CONVEYANCE` | string | AttestationConveyance controls how the RP requests attestation from authenticators. Valid values: "none", "indirect", "direct", "enterprise" Default: "none" (recommended for most deployments - avoids certificate validation issues) Use "direct" only if you need to verify authenticator makes/models. |
 
 ## http_client

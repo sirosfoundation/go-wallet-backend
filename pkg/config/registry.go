@@ -425,15 +425,18 @@ func (c *Config) validateRegistryStandaloneServer() error {
 // need them mounted.
 func (c *Config) loadRegistrySecrets() error {
 	if c.UsesSharedRevocationStore() {
-		return c.loadMongoPassword()
+		if err := c.loadMongoPassword(); err != nil {
+			return err
+		}
+		return c.loadPostgresPassword()
 	}
 	return nil
 }
 
 // UsesSharedRevocationStore reports whether token revocations are kept in the
-// MongoDB storage backend (see TokenBlacklistConfig.Backend).
+// shared database storage backend (MongoDB or PostgreSQL; see TokenBlacklistConfig.Backend).
 func (c *Config) UsesSharedRevocationStore() bool {
 	bl := c.Security.TokenBlacklist
 	return bl.Enabled && (bl.Backend == TokenBlacklistBackendStorage ||
-		(bl.Backend == "" && c.Storage.Type == "mongodb"))
+		(bl.Backend == "" && c.Storage.IsSharedDatabase()))
 }
