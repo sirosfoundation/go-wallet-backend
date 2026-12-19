@@ -207,7 +207,7 @@ func TestUserService_GetPrivateData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
-	privateData := testPrivateDataContainer(testCredID("a"))
+	privateData := testPrivateDataContainer(user.UUID.String())
 	setCredentialsAndPrivateData(t, store, user.UUID, privateData, domain.WebauthnCredential{ID: testCredID("a")})
 
 	// Get private data
@@ -244,7 +244,7 @@ func TestUserService_UpdatePrivateData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
-	setCredentialsAndPrivateData(t, store, user.UUID, testPrivateDataContainer(testCredID("a")), domain.WebauthnCredential{ID: testCredID("a")})
+	setCredentialsAndPrivateData(t, store, user.UUID, testPrivateDataContainer(user.UUID.String()), domain.WebauthnCredential{ID: testCredID("a")})
 
 	// Get initial ETag
 	_, initialEtag, err := service.GetPrivateData(ctx, user.UUID)
@@ -253,7 +253,7 @@ func TestUserService_UpdatePrivateData(t *testing.T) {
 	}
 
 	// Update private data
-	newData := testPrivateDataContainer(testCredID("a"), testCredID("z"))
+	newData := []byte(`{"userId":"` + user.UUID.String() + `","ciphertext":{"$b64u":"bmV3"}}`)
 	newEtag, err := service.UpdatePrivateData(ctx, user.UUID, newData, initialEtag)
 	if err != nil {
 		t.Fatalf("UpdatePrivateData() error = %v", err)
@@ -293,10 +293,10 @@ func TestUserService_UpdatePrivateData_ETagConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
-	setCredentialsAndPrivateData(t, store, user.UUID, testPrivateDataContainer(testCredID("a")), domain.WebauthnCredential{ID: testCredID("a")})
+	setCredentialsAndPrivateData(t, store, user.UUID, testPrivateDataContainer(user.UUID.String()), domain.WebauthnCredential{ID: testCredID("a")})
 
 	// Try to update with wrong ETag
-	_, err = service.UpdatePrivateData(ctx, user.UUID, testPrivateDataContainer(testCredID("a")), "wrong-etag")
+	_, err = service.UpdatePrivateData(ctx, user.UUID, testPrivateDataContainer(user.UUID.String()), "wrong-etag")
 	if err != ErrPrivateDataConflict {
 		t.Errorf("UpdatePrivateData() with wrong ETag should return ErrPrivateDataConflict, got %v", err)
 	}
@@ -695,7 +695,7 @@ func TestUserService_DeleteWebAuthnCredential(t *testing.T) {
 	)
 
 	t.Run("deletes credential successfully", func(t *testing.T) {
-		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, testCredID("1"), testPrivateDataContainer(testCredID("2")), "")
+		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, testCredID("1"), testPrivateDataContainer(user.UUID.String()), "")
 		if err != nil {
 			t.Errorf("DeleteWebAuthnCredential() error = %v", err)
 		}
@@ -708,7 +708,7 @@ func TestUserService_DeleteWebAuthnCredential(t *testing.T) {
 	})
 
 	t.Run("fails on last credential", func(t *testing.T) {
-		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, testCredID("2"), testPrivateDataContainer(testCredID("2")), "")
+		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, testCredID("2"), testPrivateDataContainer(user.UUID.String()), "")
 		if err != ErrLastWebAuthnCredential {
 			t.Errorf("Expected ErrLastWebAuthnCredential, got %v", err)
 		}
@@ -721,7 +721,7 @@ func TestUserService_DeleteWebAuthnCredential(t *testing.T) {
 			ID: testCredID("3"), PublicKey: []byte("key3"),
 		})...)
 
-		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, "nonexistent", testPrivateDataContainer(testCredID("2")), "")
+		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, "nonexistent", testPrivateDataContainer(user.UUID.String()), "")
 		if err == nil {
 			t.Error("Expected error for non-existent credential")
 		}
@@ -729,7 +729,7 @@ func TestUserService_DeleteWebAuthnCredential(t *testing.T) {
 
 	t.Run("fails on ETag mismatch", func(t *testing.T) {
 		u, _ := service.GetUserByID(ctx, user.UUID)
-		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, testCredID("2"), testPrivateDataContainer(testCredID("2")), "wrong-etag")
+		_, err := service.DeleteWebAuthnCredential(ctx, user.UUID, testCredID("2"), testPrivateDataContainer(user.UUID.String()), "wrong-etag")
 		if err != ErrPrivateDataConflict {
 			t.Errorf("Expected ErrPrivateDataConflict, got %v", err)
 		}

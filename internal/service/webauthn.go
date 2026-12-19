@@ -817,7 +817,7 @@ func (s *WebAuthnService) FinishRegistration(ctx context.Context, req *FinishReg
 
 	if len(user.PrivateData) > 0 {
 		// Refuse before the invite is claimed or the user is created.
-		if err := validatePrivateDataOwnership(s.logger, userID, user.WebauthnCredentials, user.PrivateData); err != nil {
+		if err := validatePrivateDataUser(s.logger, userID, user.PrivateData); err != nil {
 			return nil, err
 		}
 		user.PrivateDataETag = domain.ComputePrivateDataETag(user.PrivateData)
@@ -1703,10 +1703,8 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 		}
 		u.WebauthnCredentials = append(u.WebauthnCredentials, newCred)
 		if len(req.PrivateData) > 0 {
-			// The container legitimately carries the new credential, so it is
-			// judged against the list that includes it, inside the callback so
-			// the check and the write see the same record.
-			if err := validatePrivateDataOwnership(s.logger, userID, u.WebauthnCredentials, req.PrivateData); err != nil {
+			// Checked inside the callback so it and the write see the same record.
+			if err := validatePrivateDataUser(s.logger, userID, req.PrivateData); err != nil {
 				return err
 			}
 			u.UpdatePrivateData(req.PrivateData)

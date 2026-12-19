@@ -24,7 +24,7 @@ func TestUserService_ProjectedReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
-	privateData := testPrivateDataContainer(testCredID("a"))
+	privateData := testPrivateDataContainer(user.UUID.String())
 	setCredentialsAndPrivateData(t, store, user.UUID, privateData, domain.WebauthnCredential{ID: testCredID("a")})
 	_, wantETag, err := service.GetPrivateData(ctx, user.UUID)
 	if err != nil {

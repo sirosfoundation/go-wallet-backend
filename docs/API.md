@@ -83,25 +83,14 @@ HTTP 400 `invalid_trusted_passkey_chain_step` and no account is created.
 
 Every endpoint that writes a user's private data validates the container before storing it:
 `POST /user/session/private-data`, `POST /user/session/webauthn/credential/:id/delete` (the
-`privateData` in the body), `POST /user/session/webauthn/register-finish` (the optional
-`privateData`, checked against the credential list including the newly added credential) and
+optional `privateData` in the body; without it the stored private data and its ETag are kept),
+`POST /user/session/webauthn/register-finish` (the optional `privateData`) and
 `POST /auth/passkey/register/finish`.
 
-The container is the privatedata-spec JSON `{mainKey, prfKeys[], jwe}` in which every
-`prfKeys[].credentialId` is tagged binary (`{"$b64u": "..."}`). Credential IDs are compared as
-raw bytes: the container's value (base64url, padded or not) is matched against each stored
-credential's `CredentialID` bytes and against its stored ID text decoded as url-safe or standard
-base64, padded or not, so accounts that stored the ID in another encoding still match. The
-write is accepted when at least one `credentialId` is among the user's registered WebAuthn credentials (for credential deletion: among the credentials
-that remain). It is refused when:
-
-- no `credentialId` matches a registered credential;
-- `prfKeys` is empty;
-- `jwe` is missing, null, not a string, or not a compact JWE (five dot-separated parts with a
-  non-empty header and ciphertext); nothing is decrypted;
-- `mainKey` is present but not an object (an absent `mainKey` is accepted, as older containers omit it);
-- the data is not a valid container (not JSON, JSON `null`, `prfKeys` missing, null or not an
-  array, an entry that is not an object, or a `credentialId` that is not valid tagged base64url).
+The container is `{"userId", "ciphertext": {"$b64u": "..."}}`. It is accepted when `userId` is a
+string equal to the user's ID and `ciphertext` is tagged base64url of at least one byte. Other
+fields are ignored. At signup the user ID is the one from the `register-begin` user handle.
+`POST /user/register` can't carry private data, as the server generates the user ID.
 
 A refusal is **HTTP 422** with body `{"error": "private_data_ownership"}`, distinct from the 412
 ETag conflict, and leaves the stored private data, its ETag and the credential list unchanged.
@@ -122,9 +111,6 @@ chain and uploads the re-encrypted container itself, through `POST /user/session
   the challenge is missing or expired.
 - `DELETE` (TAC `d`) takes no body and returns 204. Errors: 404 for an unknown credential, and
   409 `{"error": "Cannot delete last credential"}`.
-
-The stored container may still list a deleted credential until the client's next upload. The
-ownership check accepts that, as long as another entry matches.
 
 `POST /user/session/webauthn/register-begin`, `register-finish` and `credential/:id/delete` stay
 until no frontend uses them.

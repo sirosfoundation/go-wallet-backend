@@ -116,11 +116,7 @@ func TestRespondStorageUnavailable_NilAndUnrelated(t *testing.T) {
 	}
 }
 
-// TestDeleteWebAuthnCredential_NoPrivateDataIsRefused: a request without a
-// container (empty body, {}, null, or a tagged empty value) is refused with 422
-// and changes nothing, because keeping the old container would keep the
-// deleted passkey's prfKeys entry.
-func TestDeleteWebAuthnCredential_NoPrivateDataIsRefused(t *testing.T) {
+func TestDeleteWebAuthnCredential_NoPrivateDataKeepsIt(t *testing.T) {
 	for _, body := range []string{``, `{}`, `{"privateData":null}`, `{"privateData":{"$b64u":""}}`} {
 		t.Run(strings.ReplaceAll(body, `"`, "'"), func(t *testing.T) {
 			handlers, router, user := setupTestHandlersWithUser(t)
@@ -132,14 +128,19 @@ func TestDeleteWebAuthnCredential_NoPrivateDataIsRefused(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/webauthn/credential/"+testCredID("2")+"/delete", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			router.ServeHTTP(w, req)
-			assertOwnership422(t, w)
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("expected 204 for body %q, got %d: %s", body, w.Code, w.Body.String())
+			}
+			if got := w.Header().Get("X-Private-Data-ETag"); got != beforeETag {
+				t.Errorf("ETag header %q, want the unchanged %q", got, beforeETag)
+			}
 			after, afterETag, _ := handlers.services.User.GetPrivateData(context.Background(), user.UUID)
 			if !bytes.Equal(before, after) || beforeETag != afterETag {
 				t.Errorf("private data changed for body %q", body)
 			}
 			u, _ := handlers.services.User.GetUserByID(context.Background(), user.UUID)
-			if len(u.WebauthnCredentials) != 2 {
-				t.Errorf("the credential was deleted for body %q", body)
+			if len(u.WebauthnCredentials) != 1 {
+				t.Errorf("the credential was not deleted for body %q", body)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,15 +27,11 @@ func testCredID(label string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte("cred-" + label))
 }
 
-// testPrivateDataContainer builds a privatedata container
-// {mainKey, prfKeys[], jwe} with one prfKeys entry per stored-format
-// credential ID.
-func testPrivateDataContainer(credentialIDs ...string) []byte {
-	prfKeys := make([]map[string]any, 0, len(credentialIDs))
-	for _, id := range credentialIDs {
-		prfKeys = append(prfKeys, map[string]any{"credentialId": map[string]string{"$b64u": id}})
-	}
-	b, err := json.Marshal(map[string]any{"mainKey": map[string]any{}, "prfKeys": prfKeys, "jwe": "a.b.c.d.e"})
+// testPrivateDataContainer builds a {userId, ciphertext} container. A label
+// changes the ciphertext, for tests that need the ETag to change.
+func testPrivateDataContainer(userID string, label ...string) []byte {
+	ciphertext := base64.RawURLEncoding.EncodeToString([]byte("ciphertext" + strings.Join(label, "")))
+	b, err := json.Marshal(map[string]any{"userId": userID, "ciphertext": map[string]string{"$b64u": ciphertext}})
 	if err != nil {
 		panic(err)
 	}
@@ -67,9 +64,10 @@ func setupTestHandlersWithUser(t *testing.T) (*Handlers, *gin.Engine, *domain.Us
 	// Create a test user
 	ctx := context.Background()
 	displayName := "Test User"
-	privateData := testPrivateDataContainer(testCredID("1"))
+	userID := domain.NewUserID()
+	privateData := testPrivateDataContainer(userID.String())
 	user := &domain.User{
-		UUID:            domain.NewUserID(),
+		UUID:            userID,
 		DID:             "did:key:test123",
 		DisplayName:     &displayName,
 		PrivateData:     privateData,
@@ -181,7 +179,7 @@ func TestHandlers_UpdatePrivateData_Success(t *testing.T) {
 	ctx := context.Background()
 	_, currentEtag, _ := handlers.services.User.GetPrivateData(ctx, user.UUID)
 
-	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(testCredID("1"), testCredID("new")))
+	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(user.UUID.String(), "new"))
 	body, _ := json.Marshal(newPrivateData)
 
 	w := httptest.NewRecorder()
@@ -208,7 +206,7 @@ func TestHandlers_UpdatePrivateData_ETagMismatch(t *testing.T) {
 	handlers, router, user := setupTestHandlersWithUser(t)
 	router.POST("/private-data", authMiddlewareForUser(user), handlers.UpdatePrivateData)
 
-	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(testCredID("1")))
+	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(user.UUID.String()))
 	body, _ := json.Marshal(newPrivateData)
 
 	w := httptest.NewRecorder()
@@ -418,7 +416,7 @@ func TestHandlers_DeleteWebAuthnCredential_LastCredential(t *testing.T) {
 	ctx := context.Background()
 	_, currentEtag, _ := handlers.services.User.GetPrivateData(ctx, user.UUID)
 
-	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(testCredID("1")))
+	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(user.UUID.String()))
 	body, _ := json.Marshal(map[string]interface{}{
 		"privateData": newPrivateData,
 	})
@@ -458,9 +456,10 @@ func TestHandlers_DeleteWebAuthnCredential_NotFound(t *testing.T) {
 	// Create user with multiple credentials for this test
 	ctx := context.Background()
 	displayName := "Multi-Cred User"
-	privateData := testPrivateDataContainer(testCredID("1"))
+	multiCredUserID := domain.NewUserID()
+	privateData := testPrivateDataContainer(multiCredUserID.String())
 	userWithMultipleCreds := &domain.User{
-		UUID:            domain.NewUserID(),
+		UUID:            multiCredUserID,
 		DID:             "did:key:multicred123",
 		DisplayName:     &displayName,
 		PrivateData:     privateData,
@@ -489,7 +488,7 @@ func TestHandlers_DeleteWebAuthnCredential_NotFound(t *testing.T) {
 	router := gin.New()
 	router.POST("/webauthn/credential/:id/delete", authMiddlewareForUser(userWithMultipleCreds), handlers.DeleteWebAuthnCredential)
 
-	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(testCredID("1")))
+	newPrivateData := taggedbinary.TaggedBytes(testPrivateDataContainer(multiCredUserID.String()))
 	body, _ := json.Marshal(map[string]interface{}{
 		"privateData": newPrivateData,
 	})
