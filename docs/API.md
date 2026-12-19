@@ -108,6 +108,27 @@ ETag conflict, and leaves the stored private data, its ETag and the credential l
 The server never logs container contents, only the user id and a reason. `If-Match` is not
 required by this check.
 
+#### POST /user/session/passkeys/begin, POST /user/session/passkeys/finish and DELETE /user/session/passkeys/:id
+
+Add and remove passkeys without touching private data. They never read or write the private
+data or its ETag, and ignore `X-Private-Data-If-Match`. The client updates the trusted passkey
+chain and uploads the re-encrypted container itself, through `POST /user/session/private-data`.
+
+- `begin` (TAC `i`) takes no body and returns the same body as
+  `POST /user/session/webauthn/register-begin`.
+- `finish` (TAC `i`) takes `{"challengeId", "credential": {...}, "nickname"}` (`nickname` is
+  optional) and returns `200 {"credentialId": "<base64url>"}`. Errors: 400 if the response can't
+  be verified, 403 for a tenant mismatch, an unknown user or a blocked authenticator, and 404 if
+  the challenge is missing or expired.
+- `DELETE` (TAC `d`) takes no body and returns 204. Errors: 404 for an unknown credential, and
+  409 `{"error": "Cannot delete last credential"}`.
+
+The stored container may still list a deleted credential until the client's next upload. The
+ownership check accepts that, as long as another entry matches.
+
+`POST /user/session/webauthn/register-begin`, `register-finish` and `credential/:id/delete` stay
+until no frontend uses them.
+
 #### POST /auth/passkey/login/begin and POST /auth/passkey/login/finish
 
 Same shape for login: `begin` returns `{"challengeId", "getOptions": {"publicKey": {...}}}`;

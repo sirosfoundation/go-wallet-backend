@@ -1131,6 +1131,83 @@ func (h *Handlers) DeleteWebAuthnCredential(c *gin.Context) {
 	c.Status(204)
 }
 
+func (h *Handlers) FinishAddPasskey(c *gin.Context) {
+	if h.services.WebAuthn == nil {
+		c.JSON(503, gin.H{"error": "WebAuthn not available"})
+		return
+	}
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	var req service.FinishAddPasskeyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+
+	tenantID, _ := h.getTenantID(c)
+	credentialID, err := h.services.WebAuthn.FinishAddPasskey(
+		c.Request.Context(),
+		domain.UserIDFromString(userID),
+		tenantID,
+		&req,
+	)
+	if err != nil {
+		h.logger.Error("Failed to finish adding passkey", zap.Error(err))
+		switch {
+		case respondStorageUnavailable(c, err):
+		case errors.Is(err, service.ErrChallengeNotFound), errors.Is(err, service.ErrChallengeExpired):
+			c.JSON(404, gin.H{})
+		case errors.Is(err, service.ErrVerificationFailed):
+			c.JSON(400, gin.H{"error": "Registration response could not be verified"})
+		case errors.Is(err, service.ErrTenantAccessDenied), errors.Is(err, storage.ErrNotFound):
+			c.JSON(403, gin.H{})
+		case errors.Is(err, service.ErrAAGUIDBlacklisted):
+			c.JSON(403, gin.H{"error": "Authenticator not allowed"})
+		default:
+			c.JSON(500, gin.H{})
+		}
+		return
+	}
+
+	c.JSON(200, gin.H{"credentialId": credentialID})
+}
+
+func (h *Handlers) DeletePasskey(c *gin.Context) {
+	credentialID := c.Param("id")
+	if credentialID == "" {
+		c.JSON(400, gin.H{"error": "Credential ID required"})
+		return
+	}
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	err := h.services.User.DeletePasskey(c.Request.Context(), domain.UserIDFromString(userID), credentialID)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			c.JSON(404, gin.H{"error": "Credential not found"})
+		case errors.Is(err, service.ErrLastWebAuthnCredential):
+			c.JSON(409, gin.H{"error": "Cannot delete last credential"})
+		case respondStorageUnavailable(c, err):
+		default:
+			h.logger.Error("Failed to delete passkey", zap.Error(err))
+			c.JSON(500, gin.H{"error": "Failed to delete credential"})
+		}
+		return
+	}
+
+	c.Status(204)
+}
+
 // RenameWebAuthnCredential renames a WebAuthn credential
 func (h *Handlers) RenameWebAuthnCredential(c *gin.Context) {
 	credentialID := c.Param("id")

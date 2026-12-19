@@ -1690,115 +1690,9 @@ type FinishAddCredentialResponse struct {
 // tenantID is the tenant of the caller's session and must be the one the
 // challenge was begun in.
 func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain.UserID, tenantID domain.TenantID, req *FinishAddCredentialRequest, ifMatch string) (*FinishAddCredentialResponse, error) {
-	// Get the user
-	user, err := s.store.Users().GetByID(ctx, userID)
+	newCred, err := s.verifyNewCredential(ctx, userID, tenantID, req.ChallengeID, req.Credential, req.Nickname)
 	if err != nil {
 		return nil, err
-	}
-
-	// Atomically consume the challenge, constrained to this authenticated
-	// caller's own userID as part of the SAME atomic find-and-delete (not a
-	// separate check performed after consuming). This path is unlike
-	// FinishRegistration/FinishLogin: the caller here is already
-	// authenticated, and the challenge additionally carries an owning
-	// userID that must match. Plain ConsumeByID would let a caller who
-	// somehow obtains another user's add-credential challenge ID
-	// permanently burn that user's pending ceremony — it would consume
-	// (delete) the real owner's challenge before the ownership mismatch was
-	// ever checked. ConsumeByIDForUser folds the ownership check into the
-	// atomic filter itself, so a mismatched caller gets ErrNotFound without
-	// ever touching the real owner's challenge.
-	challenge, err := s.store.Challenges().ConsumeByIDForUser(ctx, req.ChallengeID, userID.String())
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, ErrChallengeNotFound
-		}
-		return nil, fmt.Errorf("failed to consume challenge: %w", err)
-	}
-
-	if challenge.IsExpired() {
-		return nil, ErrChallengeExpired
-	}
-
-	if challenge.Action != "add_credential" {
-		return nil, errors.New("invalid challenge action")
-	}
-	if domain.TenantID(challenge.TenantID) != addCredentialTenant(tenantID) {
-		return nil, ErrTenantAccessDenied
-	}
-
-	waUser := &WebAuthnUser{user: user}
-
-	// Create session data for verification
-	sessionData := webauthn.SessionData{
-		Challenge:        challenge.Challenge,
-		RelyingPartyID:   s.cfg.Server.RPID,
-		UserID:           userID.AsUserHandle(),
-		UserVerification: protocol.VerificationRequired,
-		// CredParams must match what was sent to the client in BeginAddCredential
-		CredParams: s.sessionCredParams(),
-		// Extensions must record what was sent to the client in BeginAddCredential
-		Extensions: protocol.SessionExtensions{
-			Requested: []string{protocol.ExtensionCredProps, protocol.ExtensionPRF},
-		},
-	}
-
-	// Parse the credential creation response
-	parsedResponse, err := protocol.ParseCredentialCreationResponseBody(
-		newCredentialReader(req.Credential),
-	)
-	if err != nil {
-		s.logger.Error("Failed to parse credential response", zap.Error(err))
-		return nil, ErrVerificationFailed
-	}
-
-	// Verify the registration
-	credential, err := s.webauthn.CreateCredential(waUser, sessionData, parsedResponse)
-	if err != nil {
-		s.logger.Error("Failed to verify registration", zap.Error(err))
-		return nil, ErrVerificationFailed
-	}
-
-	// Validate AAGUID if validator is configured
-	if s.aaguidValidator != nil {
-		result := s.aaguidValidator.Validate(credential.Authenticator.AAGUID)
-		if !result.Allowed {
-			s.logger.Warn("Add credential blocked by AAGUID policy",
-				zap.String("aaguid", result.AAGUID),
-				zap.String("reason", result.Reason()),
-				zap.String("user_id", userID.String()),
-			)
-			return nil, ErrAAGUIDBlacklisted
-		}
-	}
-
-	// Add the new credential
-	nickname := req.Nickname
-	if nickname == "" {
-		nickname = "Passkey"
-	}
-
-	transports := make([]string, 0)
-	for _, t := range credential.Transport {
-		transports = append(transports, string(t))
-	}
-
-	now := time.Now()
-	newCred := domain.WebauthnCredential{
-		ID:              base64.RawURLEncoding.EncodeToString(credential.ID),
-		TenantID:        domain.TenantID(challenge.TenantID), // Store credential's tenant for isolation
-		CredentialID:    credential.ID,
-		PublicKey:       credential.PublicKey,
-		AttestationType: credential.AttestationType,
-		Transport:       transports,
-		Flags:           encodeFlags(credential.Flags),
-		Authenticator: domain.Authenticator{
-			AAGUID:       credential.Authenticator.AAGUID,
-			SignCount:    credential.Authenticator.SignCount,
-			CloneWarning: credential.Authenticator.CloneWarning,
-		},
-		Nickname:  &nickname,
-		CreatedAt: now,
 	}
 
 	// Atomically append the credential and (optionally) replace private data,
@@ -1830,8 +1724,151 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 
 	return &FinishAddCredentialResponse{
 		// Return base64url encoded ID to match the stored format
-		CredentialID:    base64.RawURLEncoding.EncodeToString(credential.ID),
+		CredentialID:    newCred.ID,
 		PrivateDataETag: stored.EffectivePrivateDataETag(),
+	}, nil
+}
+
+type FinishAddPasskeyRequest struct {
+	ChallengeID string          `json:"challengeId"`
+	Credential  json.RawMessage `json:"credential"`
+	Nickname    string          `json:"nickname,omitempty"`
+}
+
+// Private data is not written: trust is held in the passkey chain, and the
+// client uploads the container separately.
+func (s *WebAuthnService) FinishAddPasskey(ctx context.Context, userID domain.UserID, tenantID domain.TenantID, req *FinishAddPasskeyRequest) (string, error) {
+	newCred, err := s.verifyNewCredential(ctx, userID, tenantID, req.ChallengeID, req.Credential, req.Nickname)
+	if err != nil {
+		return "", err
+	}
+
+	_, err = s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
+		u.WebauthnCredentials = append(u.WebauthnCredentials, newCred)
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return "", err
+		}
+		return "", fmt.Errorf("failed to update user: %w", err)
+	}
+
+	s.logger.Info("Added passkey to user", zap.String("user_id", userID.String()))
+	return newCred.ID, nil
+}
+
+// Shared by FinishAddCredential and FinishAddPasskey, so both apply the same
+// checks.
+func (s *WebAuthnService) verifyNewCredential(ctx context.Context, userID domain.UserID, tenantID domain.TenantID, challengeID string, credentialJSON json.RawMessage, nickname string) (domain.WebauthnCredential, error) {
+	// Get the user
+	user, err := s.store.Users().GetByID(ctx, userID)
+	if err != nil {
+		return domain.WebauthnCredential{}, err
+	}
+
+	// Atomically consume the challenge, constrained to this authenticated
+	// caller's own userID as part of the SAME atomic find-and-delete (not a
+	// separate check performed after consuming). This path is unlike
+	// FinishRegistration/FinishLogin: the caller here is already
+	// authenticated, and the challenge additionally carries an owning
+	// userID that must match. Plain ConsumeByID would let a caller who
+	// somehow obtains another user's add-credential challenge ID
+	// permanently burn that user's pending ceremony — it would consume
+	// (delete) the real owner's challenge before the ownership mismatch was
+	// ever checked. ConsumeByIDForUser folds the ownership check into the
+	// atomic filter itself, so a mismatched caller gets ErrNotFound without
+	// ever touching the real owner's challenge.
+	challenge, err := s.store.Challenges().ConsumeByIDForUser(ctx, challengeID, userID.String())
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return domain.WebauthnCredential{}, ErrChallengeNotFound
+		}
+		return domain.WebauthnCredential{}, fmt.Errorf("failed to consume challenge: %w", err)
+	}
+
+	if challenge.IsExpired() {
+		return domain.WebauthnCredential{}, ErrChallengeExpired
+	}
+
+	if challenge.Action != "add_credential" {
+		return domain.WebauthnCredential{}, errors.New("invalid challenge action")
+	}
+	if domain.TenantID(challenge.TenantID) != addCredentialTenant(tenantID) {
+		return domain.WebauthnCredential{}, ErrTenantAccessDenied
+	}
+
+	waUser := &WebAuthnUser{user: user}
+
+	// Create session data for verification
+	sessionData := webauthn.SessionData{
+		Challenge:        challenge.Challenge,
+		RelyingPartyID:   s.cfg.Server.RPID,
+		UserID:           userID.AsUserHandle(),
+		UserVerification: protocol.VerificationRequired,
+		// CredParams must match what was sent to the client in BeginAddCredential
+		CredParams: s.sessionCredParams(),
+		// Extensions must record what was sent to the client in BeginAddCredential
+		Extensions: protocol.SessionExtensions{
+			Requested: []string{protocol.ExtensionCredProps, protocol.ExtensionPRF},
+		},
+	}
+
+	// Parse the credential creation response
+	parsedResponse, err := protocol.ParseCredentialCreationResponseBody(
+		newCredentialReader(credentialJSON),
+	)
+	if err != nil {
+		s.logger.Error("Failed to parse credential response", zap.Error(err))
+		return domain.WebauthnCredential{}, ErrVerificationFailed
+	}
+
+	// Verify the registration
+	credential, err := s.webauthn.CreateCredential(waUser, sessionData, parsedResponse)
+	if err != nil {
+		s.logger.Error("Failed to verify registration", zap.Error(err))
+		return domain.WebauthnCredential{}, ErrVerificationFailed
+	}
+
+	// Validate AAGUID if validator is configured
+	if s.aaguidValidator != nil {
+		result := s.aaguidValidator.Validate(credential.Authenticator.AAGUID)
+		if !result.Allowed {
+			s.logger.Warn("Add credential blocked by AAGUID policy",
+				zap.String("aaguid", result.AAGUID),
+				zap.String("reason", result.Reason()),
+				zap.String("user_id", userID.String()),
+			)
+			return domain.WebauthnCredential{}, ErrAAGUIDBlacklisted
+		}
+	}
+
+	// Add the new credential
+	if nickname == "" {
+		nickname = "Passkey"
+	}
+
+	transports := make([]string, 0)
+	for _, t := range credential.Transport {
+		transports = append(transports, string(t))
+	}
+
+	now := time.Now()
+	return domain.WebauthnCredential{
+		ID:              base64.RawURLEncoding.EncodeToString(credential.ID),
+		TenantID:        domain.TenantID(challenge.TenantID), // Store credential's tenant for isolation
+		CredentialID:    credential.ID,
+		PublicKey:       credential.PublicKey,
+		AttestationType: credential.AttestationType,
+		Transport:       transports,
+		Flags:           encodeFlags(credential.Flags),
+		Authenticator: domain.Authenticator{
+			AAGUID:       credential.Authenticator.AAGUID,
+			SignCount:    credential.Authenticator.SignCount,
+			CloneWarning: credential.Authenticator.CloneWarning,
+		},
+		Nickname:  &nickname,
+		CreatedAt: now,
 	}, nil
 }
 

@@ -383,6 +383,38 @@ func (s *UserService) DeleteWebAuthnCredential(ctx context.Context, userID domai
 	return stored.EffectivePrivateDataETag(), nil
 }
 
+// Private data is left as is: it may still list the removed credential, which
+// the ownership check accepts while another entry matches.
+func (s *UserService) DeletePasskey(ctx context.Context, userID domain.UserID, credentialID string) error {
+	_, err := s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
+		remaining := make([]domain.WebauthnCredential, 0, len(u.WebauthnCredentials))
+		for _, cred := range u.WebauthnCredentials {
+			if cred.ID != credentialID {
+				remaining = append(remaining, cred)
+			}
+		}
+		if len(remaining) == len(u.WebauthnCredentials) {
+			return storage.ErrNotFound
+		}
+		if len(remaining) == 0 {
+			return ErrLastWebAuthnCredential
+		}
+		u.WebauthnCredentials = remaining
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrLastWebAuthnCredential) || errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+		return fmt.Errorf("failed to update user: %w", err)
+	}
+
+	s.logger.Info("Passkey deleted",
+		zap.String("user_id", userID.String()),
+		zap.String("credential_id", credentialID))
+	return nil
+}
+
 // RenameWebAuthnCredential renames a WebAuthn credential
 func (s *UserService) RenameWebAuthnCredential(ctx context.Context, userID domain.UserID, credentialID string, nickname string) error {
 	_, err := s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
