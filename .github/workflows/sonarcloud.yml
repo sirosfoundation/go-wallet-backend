@@ -40,7 +40,7 @@ jobs:
         run: go test -race -covermode=atomic -coverprofile=coverage.out ./... || true
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
