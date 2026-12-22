@@ -62,7 +62,8 @@ type ValidatorCache struct {
 }
 
 // NewValidatorCache creates a new validator cache.
-// If httpClient is nil, validators will use a default HTTP client.
+// httpClient carries every request to an identity provider; with nil, token
+// validation fails with oidc.ErrNoHTTPClient.
 func NewValidatorCache(httpClient *http.Client, logger *zap.Logger) *ValidatorCache {
 	return &ValidatorCache{
 		validators: make(map[string]*cachedValidator),

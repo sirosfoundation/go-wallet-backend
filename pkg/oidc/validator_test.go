@@ -12,8 +12,12 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/zap/zaptest"
@@ -136,7 +140,7 @@ func TestValidator_ValidateRSA(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create valid token
 	now := time.Now()
@@ -178,7 +182,7 @@ func TestValidator_ValidateECDSA(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create valid token
 	now := time.Now()
@@ -215,7 +219,7 @@ func TestValidator_ExpiredToken(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create expired token
 	now := time.Now()
@@ -247,7 +251,7 @@ func TestValidator_WrongIssuer(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create token with wrong issuer
 	now := time.Now()
@@ -279,7 +283,7 @@ func TestValidator_WrongAudience(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create token with wrong audience
 	now := time.Now()
@@ -311,7 +315,7 @@ func TestValidator_MissingSubject(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create token without subject
 	now := time.Now()
@@ -342,7 +346,7 @@ func TestValidator_InvalidToken(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	ctx := context.Background()
 
@@ -373,7 +377,7 @@ func TestValidator_MultipleAudiences(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create token with multiple audiences
 	now := time.Now()
@@ -409,7 +413,7 @@ func TestValidator_CustomClaims(t *testing.T) {
 		Issuer:   "https://test-issuer.example.com",
 		Audience: "test-client",
 		JWKSURI:  server.URL + "/jwks",
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create token with custom claims
 	now := time.Now()
@@ -466,7 +470,7 @@ func TestDiscoverProvider(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	discovery, err := DiscoverProvider(ctx, server.URL, nil)
+	discovery, err := DiscoverProvider(ctx, server.URL, http.DefaultClient)
 	if err != nil {
 		t.Fatalf("failed to discover provider: %v", err)
 	}
@@ -502,7 +506,7 @@ func TestDiscoverProvider_IssuerMismatch(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := DiscoverProvider(ctx, server.URL, nil)
+	_, err := DiscoverProvider(ctx, server.URL, http.DefaultClient)
 	if err == nil {
 		t.Fatal("expected issuer mismatch error, got nil")
 	}
@@ -525,7 +529,7 @@ func TestValidator_ValidateWithDiscovery(t *testing.T) {
 		Issuer:   server.URL, // Use the test server URL as issuer
 		Audience: "test-client",
 		// JWKSURI intentionally left empty to trigger discovery path
-	}, nil, logger)
+	}, http.DefaultClient, logger)
 
 	// Create valid token with issuer matching the test server
 	now := time.Now()
@@ -832,4 +836,28 @@ func TestValidator_JWKS_CircuitBreakerReset(t *testing.T) {
 	if !circuitOpen.IsZero() {
 		t.Error("expected circuit to be closed after successful fetch")
 	}
+}
+
+// Without an HTTP client nothing is fetched: a default client built here
+// would bypass the caller's SSRF guard.
+func TestNoHTTPClient_RefusesWithoutFetching(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":%q,"keys":[]}`, "http://"+r.Host, "http://"+r.Host+"/jwks")
+	}))
+	defer server.Close()
+
+	_, err := DiscoverProvider(context.Background(), server.URL, nil)
+	require.ErrorIs(t, err, ErrNoHTTPClient)
+
+	v := NewValidator(ValidatorConfig{Issuer: server.URL, Audience: "client"}, nil, zap.NewNop())
+	_, err = v.fetchDiscovery(context.Background())
+	require.ErrorIs(t, err, ErrNoHTTPClient)
+	_, err = v.fetchJWKS(context.Background(), server.URL+"/jwks")
+	require.ErrorIs(t, err, ErrNoHTTPClient)
+	require.ErrorIs(t, err, ErrJWKSFetchFailed)
+
+	require.Zero(t, hits.Load(), "no request may leave without a configured client")
 }

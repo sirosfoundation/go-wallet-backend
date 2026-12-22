@@ -150,7 +150,7 @@ func setupOIDCHandlers(store *mockStore) (*gin.Engine, *MemorySessionStore) {
 	}
 	logger := zap.NewNop()
 
-	h := NewOIDCHandlers(store, sessions, cfg, testStateSecret, nil, logger)
+	h := NewOIDCHandlers(store, sessions, cfg, testStateSecret, http.DefaultClient, logger)
 
 	router := gin.New()
 	router.GET("/auth/oidc/login", h.Login)
@@ -1265,7 +1265,7 @@ func TestOIDCCallback_ConcurrentSingleWinner(t *testing.T) {
 		DefaultMaxTAC: "rwl",
 		SessionTTL:    24 * time.Hour,
 	}
-	h := NewOIDCHandlers(memStore, NewMemorySessionStore(), cfg, testStateSecret, nil, zap.NewNop())
+	h := NewOIDCHandlers(memStore, NewMemorySessionStore(), cfg, testStateSecret, http.DefaultClient, zap.NewNop())
 	router := gin.New()
 	router.GET("/auth/oidc/callback", h.Callback)
 
@@ -1395,7 +1395,7 @@ func TestOIDCCallback_ConsumesChallengeAtomically(t *testing.T) {
 		DefaultMaxTAC: "rwl",
 		SessionTTL:    24 * time.Hour,
 	}
-	h := NewOIDCHandlers(wrapped, NewMemorySessionStore(), cfg, testStateSecret, nil, zap.NewNop())
+	h := NewOIDCHandlers(wrapped, NewMemorySessionStore(), cfg, testStateSecret, http.DefaultClient, zap.NewNop())
 	router := gin.New()
 	router.GET("/auth/oidc/callback", h.Callback)
 

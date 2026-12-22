@@ -66,7 +66,7 @@ func newClaimsGateRouter(t *testing.T, required map[string]interface{}) (*gin.En
 		c.Set("tenant", tenant)
 		c.Next()
 	})
-	router.Use(OIDCGateMiddleware(NewValidatorCache(nil, logger), GateTypeRegistration, logger))
+	router.Use(OIDCGateMiddleware(NewValidatorCache(http.DefaultClient, logger), GateTypeRegistration, logger))
 	router.POST("/test", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
