@@ -191,6 +191,11 @@ func DefaultWalletRules() []sexp.Element {
 			// has had its issuer-trust query denied at this gate before it
 			// ever reaches the PDP.
 			sexp.NewAtom("mdoc-issuer-auth"),
+			// The issuer of an OpenID4VP Verifier Attestation (OpenID4VP
+			// 1.0 §5.9.3): siros-wallet-core's engine asks whether the PDP
+			// trusts the attestation's iss, with the attestation's x5c, before
+			// it verifies the attestation under that key.
+			sexp.NewAtom("verifier-attestation"),
 		},
 	}
 
