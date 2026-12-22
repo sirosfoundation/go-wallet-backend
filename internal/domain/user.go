@@ -103,6 +103,10 @@ type User struct {
 	// oldest first. It is served by its own endpoint, not with the user.
 	TrustedPasskeyChain [][]byte `json:"-" bson:"trusted_passkey_chain,omitempty"`
 
+	// PasskeyRecords holds the passkey records the chain's steps list by
+	// hash. Kept on the user so they are saved in the same write as the step.
+	PasskeyRecords [][]byte `json:"-" bson:"passkey_records,omitempty"`
+
 	// Session permits for the user
 	Permits map[string][]byte `json:"-" bson:"permits,omitempty"`
 
@@ -136,6 +140,12 @@ func (u *User) Clone() *User {
 		c.TrustedPasskeyChain = make([][]byte, len(u.TrustedPasskeyChain))
 		for i, step := range u.TrustedPasskeyChain {
 			c.TrustedPasskeyChain[i] = cloneBytes(step)
+		}
+	}
+	if u.PasskeyRecords != nil {
+		c.PasskeyRecords = make([][]byte, len(u.PasskeyRecords))
+		for i, record := range u.PasskeyRecords {
+			c.PasskeyRecords[i] = cloneBytes(record)
 		}
 	}
 	if u.Permits != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	cbor "github.com/fxamacker/cbor/v2"
 	"github.com/gin-gonic/gin"
 	tokenauthclaims "github.com/sirosfoundation/go-tokenauth/claims"
 	"go.uber.org/zap"
@@ -654,7 +655,20 @@ func (h *Handlers) UpdatePrivateData(c *gin.Context) {
 	c.Status(204)
 }
 
-// GetTrustedPasskeyChain returns the user's chain steps.
+// The library example's shape, so frontends written against it work here.
+type trustedPasskeyChainBody struct {
+	Steps          [][]byte `json:"steps" cbor:"steps"`
+	PasskeyRecords [][]byte `json:"passkey_records" cbor:"passkey_records"`
+}
+
+type trustedPasskeyChainUpload struct {
+	Step           []byte   `json:"step" cbor:"step"`
+	PasskeyRecords [][]byte `json:"passkey_records" cbor:"passkey_records"`
+}
+
+// Room for a step and 8 new records, doubled since JSON carries bytes as base64.
+const trustedPasskeyChainUploadLimit = 2 * (privatedata.ChainStepSizeLimit + 8*privatedata.PasskeyRecordSizeLimit)
+
 func (h *Handlers) GetTrustedPasskeyChain(c *gin.Context) {
 	chain := h.services.TrustedPasskeyChain
 
@@ -670,7 +684,30 @@ func (h *Handlers) GetTrustedPasskeyChain(c *gin.Context) {
 		return
 	}
 
-	c.JSON(200, steps)
+	records, err := chain.PasskeyRecords(c.Request.Context(), userID)
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	body := trustedPasskeyChainBody{Steps: steps, PasskeyRecords: records}
+	if body.Steps == nil {
+		body.Steps = [][]byte{}
+	}
+	if body.PasskeyRecords == nil {
+		body.PasskeyRecords = [][]byte{}
+	}
+
+	if c.GetHeader("Accept") == "application/cbor" {
+		data, err := cbor.Marshal(body)
+		if err != nil {
+			privatedata.WriteError(c.Writer, c.Request, err)
+			return
+		}
+		c.Data(http.StatusOK, "application/cbor", data)
+		return
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 // UpdateTrustedPasskeyChain appends a step to the user's chain if it exists.
@@ -694,14 +731,28 @@ func (h *Handlers) UpdateTrustedPasskeyChain(c *gin.Context) {
 		return
 	}
 
-	const limit = privatedata.ChainStepSizeLimit + 1
-	step, err := io.ReadAll(io.LimitReader(c.Request.Body, limit))
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, trustedPasskeyChainUploadLimit))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			err = privatedata.ErrStepTooLarge
+		}
 		privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
-	if err := chain.Append(c.Request.Context(), userID, step); err != nil {
+	var upload trustedPasskeyChainUpload
+	if c.ContentType() == "application/cbor" {
+		err = cbor.Unmarshal(raw, &upload)
+	} else {
+		err = json.Unmarshal(raw, &upload)
+	}
+	if err != nil {
+		privatedata.WriteError(c.Writer, c.Request, privatedata.ErrStepUnmarshal)
+		return
+	}
+
+	if err := chain.Append(c.Request.Context(), userID, upload.Step, upload.PasskeyRecords); err != nil {
 		privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
