@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -844,4 +845,42 @@ func writeTempYAML(t *testing.T, content string) string {
 		t.Fatalf("failed to write temp file: %v", err)
 	}
 	return path
+}
+
+// A gate without required_claims in the file sends {}: the admin API clears
+// the stored claims on an empty object and keeps them when the member is
+// absent, so the next run finds nothing to change.
+func TestBuildOIDCGateBody_ClearsRequiredClaims(t *testing.T) {
+	for name, claims := range map[string]map[string]any{
+		"absent": nil,
+		"empty":  {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			desired := &SyncOIDCGate{Mode: "registration", RequiredClaims: claims}
+			raw, err := json.Marshal(buildOIDCGateBody(desired))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// What the admin API decodes; non-nil is its "clear" form.
+			var req struct {
+				RequiredClaims map[string]interface{} `json:"required_claims"`
+			}
+			if err := json.Unmarshal(raw, &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.RequiredClaims == nil || len(req.RequiredClaims) != 0 {
+				t.Fatalf("required_claims = %v in %s, want an empty object", req.RequiredClaims, raw)
+			}
+
+			before := &syncOIDCGateResp{Mode: "registration", RequiredClaims: map[string]any{"groups": "staff"}}
+			if !oidcGateNeedsUpdate(desired, before) {
+				t.Fatal("stored claims the file no longer lists must trigger an update")
+			}
+			after := &syncOIDCGateResp{Mode: "registration", RequiredClaims: req.RequiredClaims}
+			if oidcGateNeedsUpdate(desired, after) {
+				t.Fatal("the second run must find nothing to change")
+			}
+		})
+	}
 }
