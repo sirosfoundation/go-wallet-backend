@@ -181,7 +181,6 @@ The reference implementation's `/user/{register,login}-webauthn-*` endpoints and
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/proxy` | POST | Proxy HTTP requests |
 | `/helper/get-cert` | POST | Get SSL certificate chain |
 | `/wallet-provider/key-attestation/generate` | POST | Generate key attestation JWT |
 

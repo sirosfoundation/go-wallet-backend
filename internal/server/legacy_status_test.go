@@ -90,3 +90,16 @@ func TestProviders_DoNotLogLegacyStatus(t *testing.T) {
 		assert.NotContains(t, e.Message, "legacy HMAC authorization server")
 	}
 }
+
+// The open HTTP proxy is removed: the provider that served it registers no /proxy route.
+func TestAuthProvider_RegistersNoProxyRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	p := NewAuthProvider(minimalTestConfig(), memory.NewStore(), zap.NewNop(), nil)
+	router := gin.New()
+	p.RegisterRoutes(router)
+
+	require.NotEmpty(t, router.Routes())
+	for _, route := range router.Routes() {
+		assert.NotEqual(t, "/proxy", route.Path, route.Method)
+	}
+}

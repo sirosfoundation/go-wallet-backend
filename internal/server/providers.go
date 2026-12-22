@@ -204,11 +204,6 @@ func (p *AuthProvider) RegisterRoutes(router *gin.Engine) {
 		// Helper routes
 		protected.POST("/helper/get-cert", middleware.MustHaveTAC("r"), p.handlers.GetCertificate)
 
-		// Proxy routes (can be disabled via features.proxy_enabled)
-		if p.cfg.Features.ProxyEnabled {
-			protected.POST("/proxy", middleware.MustHaveTAC("r"), p.handlers.ProxyRequest)
-		}
-
 		// Keystore routes
 		keystoreGroup := protected.Group("/keystore")
 		{
