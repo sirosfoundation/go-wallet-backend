@@ -4,6 +4,20 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.27.0:start -->
+## [v0.27.0] - 2026-12-22
+
+### Fixed
+
+- Fixed authorization rules to allow the verifier-attestation question in default wallet configurations (#607)
+- Fixed wallet admin sync to properly clear `required_claims` when removed from configuration files, preventing stale claim requirements from persisting (#626)
+- Fixed OIDC provider connections to fail safely when no HTTP client is configured, preventing potential connection attempts without proper client setup (#627)
+
+### Security
+
+- Removed the open HTTP proxy endpoint to eliminate potential abuse vector (#625)
+<!-- release-notes:v0.27.0:end -->
+
 <!-- release-notes:v0.26.4:start -->
 ## [v0.26.4] - 2026-12-16
 
