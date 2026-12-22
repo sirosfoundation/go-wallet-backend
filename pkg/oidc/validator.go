@@ -15,6 +15,10 @@ import (
 )
 
 var (
+	// ErrNoHTTPClient is returned when a request to an identity provider is
+	// needed and the caller supplied no HTTP client. There is no default
+	// client: one built here would bypass the caller's SSRF guard.
+	ErrNoHTTPClient = errors.New("oidc: no HTTP client configured")
 	// ErrTokenExpired indicates the token has expired
 	ErrTokenExpired = errors.New("token has expired")
 	// ErrInvalidSignature indicates the token signature is invalid
@@ -107,7 +111,10 @@ type Validator struct {
 }
 
 // NewValidator creates a new OIDC token validator.
-// If httpClient is nil, a default client with 10s timeout is used.
+// httpClient carries the discovery and JWKS requests to the identity provider.
+// With a nil httpClient those requests are refused with ErrNoHTTPClient, so a
+// validator never reaches the network through a client its caller did not
+// configure (in production: the SSRF-guarded IdP client).
 func NewValidator(config ValidatorConfig, httpClient *http.Client, logger *zap.Logger) *Validator {
 	if config.ClockSkew <= 0 {
 		config.ClockSkew = time.Minute
@@ -124,12 +131,6 @@ func NewValidator(config ValidatorConfig, httpClient *http.Client, logger *zap.L
 	if config.JWKSCircuitBreakerCooldown <= 0 {
 		config.JWKSCircuitBreakerCooldown = 30 * time.Second
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout: 10 * time.Second,
-		}
-	}
-
 	return &Validator{
 		config:             config,
 		httpClient:         httpClient,

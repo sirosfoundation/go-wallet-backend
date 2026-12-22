@@ -156,6 +156,9 @@ func (v *Validator) fetchJWKS(ctx context.Context, jwksURI string) (*JWKS, error
 
 	req.Header.Set("Accept", "application/json")
 
+	if v.httpClient == nil {
+		return nil, fmt.Errorf("%w: %w", ErrJWKSFetchFailed, ErrNoHTTPClient)
+	}
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrJWKSFetchFailed, &jwksTransportError{Err: err})
