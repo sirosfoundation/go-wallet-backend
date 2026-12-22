@@ -7,15 +7,22 @@
 <!-- release-notes:v0.27.0:start -->
 ## [v0.27.0] - 2026-12-22
 
-### Fixed
+### Removed
 
-- Fixed authorization rules to allow the verifier-attestation question in default wallet configurations (#607)
-- Fixed wallet admin sync to properly clear `required_claims` when removed from configuration files, preventing stale claim requirements from persisting (#626)
-- Fixed OIDC provider connections to fail safely when no HTTP client is configured, preventing potential connection attempts without proper client setup (#627)
+- The open HTTP proxy endpoint `POST /proxy`, with the `proxy` capability in `/status` and the `features.proxy_enabled` and `features.websocket_required` settings. Credential flows run through the engine. A config file that still sets the two keys loads as before; the keys are ignored. The AuthZEN proxy (`/v1/evaluate`, `/v1/resolve`) is unchanged (#625)
 
 ### Security
 
-- Removed the open HTTP proxy endpoint to eliminate potential abuse vector (#625)
+- Requests to an OIDC identity provider (discovery, JWKS, token exchange) are refused when no HTTP client is configured, so they always go through the SSRF-guarded client (#627)
+
+### Fixed
+
+- `wallet-admin sync` clears `required_claims` that were removed from the file, and the next run reports no change (#626)
+
+### Changed
+
+- The default wallet rules let the `verifier-attestation` question reach the PDP (#607)
+- Updated gematik brainpool to v1.6.0, go-cryptoutil and go-cryptoutil/pkcs11pool to v0.14.0, and golang.org/x/crypto to v0.62.0 (#624)
 <!-- release-notes:v0.27.0:end -->
 
 <!-- release-notes:v0.26.4:start -->
