@@ -189,24 +189,6 @@ func TestHandlers_IssuerVerifier_Success(t *testing.T) {
 	}
 }
 
-// Test Proxy handler
-func TestHandlers_Proxy(t *testing.T) {
-	handlers, router := setupTestHandlers(t)
-	router.POST("/proxy", handlers.ProxyRequest)
-
-	// Test with missing URL
-	w := httptest.NewRecorder()
-	body := `{}`
-	req := httptest.NewRequest(http.MethodPost, "/proxy", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	router.ServeHTTP(w, req)
-
-	// Should return 500 because URL is required
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("Expected status %d for missing URL, got %d", http.StatusInternalServerError, w.Code)
-	}
-}
-
 // Test Certificate handler
 func TestHandlers_GetCertificate(t *testing.T) {
 	handlers, router := setupTestHandlers(t)
@@ -427,23 +409,6 @@ func TestHandlers_GetAllVerifiers_Unauthenticated(t *testing.T) {
 	// Returns 500 due to no tenant context - but handler doesn't panic
 	if w.Code == 0 {
 		t.Error("Expected a response status code")
-	}
-}
-
-// Test ProxyRequest handler - missing parameters
-func TestHandlers_ProxyRequest_MissingURL(t *testing.T) {
-	handlers, router := setupTestHandlers(t)
-	router.POST("/proxy", handlers.ProxyRequest)
-
-	w := httptest.NewRecorder()
-	body := `{}`
-	req := httptest.NewRequest(http.MethodPost, "/proxy", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	router.ServeHTTP(w, req)
-
-	// Returns 500 for missing URL (internal server error from proxy service)
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("Expected status %d, got %d", http.StatusInternalServerError, w.Code)
 	}
 }
 

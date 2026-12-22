@@ -2102,17 +2102,6 @@ type FeaturesConfig struct {
 	// are unaffected. Default: false (opportunistic encryption enabled).
 	DisableOpportunisticRequestEncryption bool `yaml:"disable_opportunistic_request_encryption" envconfig:"DISABLE_OPPORTUNISTIC_REQUEST_ENCRYPTION"`
 
-	// ProxyEnabled controls whether the /proxy endpoint is available.
-	// Set to false to disable the proxy (requires WebSocket engine for flows).
-	// Default: true (for backward compatibility)
-	ProxyEnabled bool `yaml:"proxy_enabled" envconfig:"PROXY_ENABLED"`
-
-	// WebSocketRequired forces WebSocket transport for credential flows.
-	// When true, the proxy endpoint will return an error directing clients
-	// to use the WebSocket transport instead.
-	// Default: false
-	WebSocketRequired bool `yaml:"websocket_required" envconfig:"WEBSOCKET_REQUIRED"`
-
 	// CredentialStorageEnabled controls whether server-side credential storage
 	// endpoints (/storage/vc/*) are available. By default, credentials are stored
 	// exclusively in the encrypted client-side private_data blob and the server-side
@@ -2724,8 +2713,6 @@ func defaultConfig() *Config {
 			},
 		},
 		Features: FeaturesConfig{
-			ProxyEnabled:             true,  // Default: proxy enabled for backward compatibility
-			WebSocketRequired:        false, // Default: proxy still allowed
 			CredentialStorageEnabled: false, // Default: server-side credential storage disabled
 		},
 		Security: SecurityConfig{

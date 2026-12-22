@@ -3,7 +3,6 @@
   "capabilities": [
     "webauthn",
     "storage",
-    "proxy",
     "multi-tenancy",
     "vctm-registry",
     "refresh-tokens"

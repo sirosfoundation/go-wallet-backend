@@ -76,7 +76,6 @@ or session cookie as appropriate for the route group.
 | GET | `/issuer/:id/metadata` | `r` | |
 | GET | `/verifier/all` | `l` | |
 | POST | `/helper/get-cert` | `r` | |
-| POST | `/proxy` | `r` | Only registered if `features.proxy_enabled` |
 | GET | `/keystore/status` | `r` | |
 | POST | `/wallet-provider/key-attestation/generate` | `w` | |
 | POST | `/wallet-provider/assurance-preview` | `w` | Dry run of the assurance decisions; rate-limited like the WIA routes. See `docs/assurance-policy.md` |
