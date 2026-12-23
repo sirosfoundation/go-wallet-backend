@@ -8,7 +8,7 @@
 ## [v0.27.1] - 2026-12-23
 
 ### Changed
-- Pinned go-tokenauth dependency to v0.7.2 for stability (#630)
+- Pinned go-tokenauth v0.7.2, which builds with Go 1.27.5 and golang.org/x/net v0.65.0. No API or configuration change (#630)
 <!-- release-notes:v0.27.1:end -->
 
 <!-- release-notes:v0.27.0:start -->
