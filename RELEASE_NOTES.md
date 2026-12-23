@@ -4,6 +4,13 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.27.1:start -->
+## [v0.27.1] - 2026-12-23
+
+### Changed
+- Pinned go-tokenauth dependency to v0.7.2 for stability (#630)
+<!-- release-notes:v0.27.1:end -->
+
 <!-- release-notes:v0.27.0:start -->
 ## [v0.27.0] - 2026-12-22
 
