@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.mongodb.org/mongo-driver/mongo"
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/memory"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage/mongodb"
+	"github.com/sirosfoundation/go-wallet-backend/internal/storage/postgres"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 )
 
@@ -20,6 +22,8 @@ const (
 	TypeMemory Type = "memory"
 	// TypeMongoDB uses MongoDB storage (for production)
 	TypeMongoDB Type = "mongodb"
+	// TypePostgres uses PostgreSQL storage (for production)
+	TypePostgres Type = "postgres"
 )
 
 // Backend wraps storage stores with a common interface for lifecycle management
@@ -116,6 +120,36 @@ func (b *mongoBackend) Close() error                   { return b.store.Close() 
 // when running against MongoDB.
 func (b *mongoBackend) Database() *mongo.Database { return b.store.Database() }
 
+// postgresBackend wraps the PostgreSQL store to implement Backend.
+type postgresBackend struct {
+	store *postgres.Store
+}
+
+func (b *postgresBackend) Users() storage.UserStore                 { return b.store.Users() }
+func (b *postgresBackend) Tenants() storage.TenantStore             { return b.store.Tenants() }
+func (b *postgresBackend) UserTenants() storage.UserTenantStore     { return b.store.UserTenants() }
+func (b *postgresBackend) Credentials() storage.CredentialStore     { return b.store.Credentials() }
+func (b *postgresBackend) Presentations() storage.PresentationStore { return b.store.Presentations() }
+func (b *postgresBackend) Challenges() storage.ChallengeStore       { return b.store.Challenges() }
+func (b *postgresBackend) Issuers() storage.IssuerStore             { return b.store.Issuers() }
+func (b *postgresBackend) Verifiers() storage.VerifierStore         { return b.store.Verifiers() }
+func (b *postgresBackend) Invites() storage.InviteStore             { return b.store.Invites() }
+func (b *postgresBackend) WalletInstances() storage.WalletInstanceStore {
+	return b.store.WalletInstances()
+}
+func (b *postgresBackend) KeyAttestations() storage.KeyAttestationStore {
+	return b.store.KeyAttestations()
+}
+func (b *postgresBackend) AppAttestKeys() storage.AppAttestKeyStore {
+	return b.store.AppAttestKeys()
+}
+func (b *postgresBackend) Ping(ctx context.Context) error { return b.store.Ping(ctx) }
+func (b *postgresBackend) Close() error                   { return b.store.Close() }
+
+// PGXPool exposes the underlying PostgreSQL pool for shared auxiliary stores
+// (AS sessions, token revocation blacklist, WIA challenges).
+func (b *postgresBackend) PGXPool() *pgxpool.Pool { return b.store.PGXPool() }
+
 // New creates a storage backend based on the configuration
 func New(ctx context.Context, cfg *config.Config) (Backend, error) {
 	storageType := Type(cfg.Storage.Type)
@@ -132,6 +166,13 @@ func New(ctx context.Context, cfg *config.Config) (Backend, error) {
 			return nil, fmt.Errorf("failed to create MongoDB backend: %w", err)
 		}
 		return &mongoBackend{store: store}, nil
+
+	case TypePostgres:
+		store, err := postgres.NewStore(ctx, &cfg.Storage.Postgres)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create PostgreSQL backend: %w", err)
+		}
+		return &postgresBackend{store: store}, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported storage type: %s", storageType)

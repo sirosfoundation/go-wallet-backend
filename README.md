@@ -16,7 +16,7 @@ A production-ready digital identity wallet backend implementing OpenID4VCI/VP st
 
 ## Features
 
-- **Storage Abstraction**: Pluggable storage layer supporting in-memory, SQLite, and MongoDB
+- **Storage Abstraction**: Pluggable storage layer supporting in-memory, MongoDB, and PostgreSQL
 - **WebAuthn Support**: Passwordless authentication with hardware security keys
 - **OpenID4VCI/VP**: Full support for credential issuance and verification
 - **Cloud-Native**: Stateless design for horizontal scaling
@@ -154,6 +154,7 @@ The storage layer is fully abstracted using the backend pattern:
 |---------|----------|----------|
 | **Memory** | Development/Testing | Fast, no setup required, data lost on restart |
 | **MongoDB** | Production | Persistent, scalable, supports horizontal scaling |
+| **PostgreSQL** | Production | Persistent, transactional, supports horizontal scaling |
 
 The backend factory (`internal/backend`) automatically selects the appropriate storage implementation based on configuration.
 
@@ -180,7 +181,7 @@ The application is designed to scale horizontally:
 ### Prerequisites
 
 - Go 1.21 or later
-- Optional: MongoDB for production deployments
+- Optional: MongoDB or PostgreSQL for production deployments
 - Optional: Redis for session management
 
 ### Installation
@@ -233,7 +234,7 @@ server:
   rp_origin: "http://localhost:8080"
 
 storage:
-  type: "mongodb"  # memory, sqlite, mongodb
+  type: "mongodb"  # memory, mongodb, postgres
   mongodb:
     uri: "mongodb://localhost:27017"
     database: "wallet"

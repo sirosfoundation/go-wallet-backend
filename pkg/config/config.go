@@ -153,11 +153,12 @@ type ASConfig struct {
 	SessionTTL time.Duration `yaml:"session_ttl" envconfig:"SESSION_TTL"`
 
 	// SessionStore selects where AS sessions (the cookie-bound server-side
-	// sessions that mint access tokens) are kept: "mongodb", "memory" or
-	// "auto". "auto" (the default when empty) means "mongodb" when the
-	// storage backend is MongoDB and "memory" otherwise. Memory sessions are
-	// lost on restart and are not shared between instances; use "mongodb" for
-	// high availability.
+	// sessions that mint access tokens) are kept: "mongodb", "postgres",
+	// "memory" or "auto". "auto" (the default when empty) means "mongodb" when
+	// the storage backend is MongoDB, "postgres" when it is PostgreSQL, and
+	// "memory" otherwise. Memory sessions are lost on restart and are not
+	// shared between instances; use "mongodb" or "postgres" for high
+	// availability.
 	SessionStore string `yaml:"session_store" envconfig:"SESSION_STORE"`
 
 	// DefaultMaxTAC is the default maximum TAC for sessions created via passkey auth.
@@ -1401,9 +1402,36 @@ func (e *ExternalURLsConfig) GetAdminURL(host string, port int) string {
 
 // StorageConfig contains storage configuration
 type StorageConfig struct {
-	Type    string        `yaml:"type" envconfig:"TYPE"` // memory, sqlite, mongodb
-	SQLite  SQLiteConfig  `yaml:"sqlite" envconfig:"SQLITE"`
-	MongoDB MongoDBConfig `yaml:"mongodb" envconfig:"MONGODB"`
+	Type     string         `yaml:"type" envconfig:"TYPE"` // memory, sqlite, mongodb, postgres
+	SQLite   SQLiteConfig   `yaml:"sqlite" envconfig:"SQLITE"`
+	MongoDB  MongoDBConfig  `yaml:"mongodb" envconfig:"MONGODB"`
+	Postgres PostgresConfig `yaml:"postgres" envconfig:"POSTGRES"`
+}
+
+// IsSharedDatabase reports whether the configured storage backend is a shared
+// network database (MongoDB or PostgreSQL) suitable for multi-replica deployments.
+func (s StorageConfig) IsSharedDatabase() bool {
+	return s.Type == "mongodb" || s.Type == "postgres"
+}
+
+// PostgresConfig contains PostgreSQL-specific configuration.
+type PostgresConfig struct {
+	DSN           string `yaml:"dsn" envconfig:"DSN"`                         // Full PostgreSQL connection URI (alternative to discrete host/port/user/database fields)
+	Host          string `yaml:"host" envconfig:"HOST"`                       // PostgreSQL server hostname (used when dsn is empty)
+	Port          int    `yaml:"port" envconfig:"PORT"`                       // PostgreSQL server port (default: 5432)
+	User          string `yaml:"user" envconfig:"USER"`                       // PostgreSQL username
+	Password      string `yaml:"password" envconfig:"PASSWORD"`               // PostgreSQL password
+	PasswordPath  string `yaml:"password_path" envconfig:"PASSWORD_PATH"`     // Path to file containing PostgreSQL password
+	Database      string `yaml:"database" envconfig:"DATABASE"`               // PostgreSQL database name (default: wallet)
+	Schema        string `yaml:"schema" envconfig:"SCHEMA"`                   // Dedicated PostgreSQL schema name (auto-created if absent)
+	SSLMode       string `yaml:"ssl_mode" envconfig:"SSL_MODE"`               // TLS mode: disable, allow, prefer, require, verify-ca, verify-full
+	CAPath        string `yaml:"ca_path" envconfig:"CA_PATH"`                 // Path to CA certificate for server verification
+	CertPath      string `yaml:"cert_path" envconfig:"CERT_PATH"`             // Path to client certificate for mTLS
+	KeyPath       string `yaml:"key_path" envconfig:"KEY_PATH"`               // Path to client key for mTLS
+	MaxOpenConns  int    `yaml:"max_open_conns" envconfig:"MAX_OPEN_CONNS"`   // Maximum open pool connections (default: 25)
+	MaxIdleConns  int    `yaml:"max_idle_conns" envconfig:"MAX_IDLE_CONNS"`   // Minimum idle pool connections (default: 2)
+	Timeout       int    `yaml:"timeout" envconfig:"TIMEOUT"`                 // Connect/ping timeout in seconds (default: 10)
+	QueryExecMode string `yaml:"query_exec_mode" envconfig:"QUERY_EXEC_MODE"` // pgx query exec mode (e.g. simple_protocol for PgBouncer transaction pooling)
 }
 
 // SQLiteConfig contains SQLite-specific configuration
@@ -2346,9 +2374,10 @@ type TokenBlacklistConfig struct {
 
 	// Backend selects where revoked access-token jtis and revoked users are
 	// kept: "memory" (per process; lost on restart, not seen by other
-	// replicas) or "storage" (the MongoDB storage backend; shared by all
-	// replicas and survives restarts). Empty means "storage" when
-	// storage.type is mongodb and "memory" otherwise.
+	// replicas) or "storage" (the shared MongoDB or PostgreSQL storage
+	// backend; shared by all replicas and survives restarts). Empty means
+	// "storage" when storage.type is mongodb or postgres and "memory"
+	// otherwise.
 	Backend string `yaml:"backend" envconfig:"BACKEND"`
 }
 
@@ -2598,25 +2627,28 @@ func (c *Config) loadSecretsFromFiles() error {
 		}
 	}
 
-	return c.loadMongoPassword()
+	if err := c.loadMongoPassword(); err != nil {
+		return err
+	}
+	return c.loadPostgresPassword()
 }
 
 // validateTokenBlacklistBackend rejects an unknown revocation backend and the
-// storage backend without MongoDB storage. A typo must not silently turn
-// shared revocations off.
+// storage backend without a shared database storage backend. A typo must not
+// silently turn shared revocations off.
 func (c *Config) validateTokenBlacklistBackend() error {
 	switch c.Security.TokenBlacklist.Backend {
 	case "":
 		// The default follows storage.type, so a typo there would silently
 		// select the per-process blacklist; a registry-only process does not
 		// run the full storage validation.
-		if c.Security.TokenBlacklist.Enabled && c.Storage.Type != "mongodb" && c.Storage.Type != "memory" && c.Storage.Type != "" {
-			return fmt.Errorf("invalid storage.type: %q (must be memory or mongodb); it selects the default token revocation backend", c.Storage.Type)
+		if c.Security.TokenBlacklist.Enabled && !c.Storage.IsSharedDatabase() && c.Storage.Type != "memory" && c.Storage.Type != "" {
+			return fmt.Errorf("invalid storage.type: %q (must be memory, mongodb, or postgres); it selects the default token revocation backend", c.Storage.Type)
 		}
 	case TokenBlacklistBackendMemory:
 	case TokenBlacklistBackendStorage:
-		if c.Storage.Type != "mongodb" {
-			return fmt.Errorf("security.token_blacklist.backend=storage requires storage.type=mongodb")
+		if !c.Storage.IsSharedDatabase() {
+			return fmt.Errorf("security.token_blacklist.backend=storage requires storage.type=mongodb or postgres")
 		}
 	default:
 		return fmt.Errorf("invalid security.token_blacklist.backend: %q (must be memory or storage)", c.Security.TokenBlacklist.Backend)
@@ -2635,6 +2667,23 @@ func (c *Config) loadMongoPassword() error {
 		return fmt.Errorf("storage.mongodb.password_path: %w", err)
 	}
 	c.Storage.MongoDB.URI = strings.Replace(c.Storage.MongoDB.URI, "%PASSWORD%", password, 1)
+	return nil
+}
+
+// loadPostgresPassword reads the PostgreSQL password file and populates
+// Password (and injects it into DSN's %PASSWORD% placeholder when present).
+func (c *Config) loadPostgresPassword() error {
+	if c.Storage.Postgres.PasswordPath == "" {
+		return nil
+	}
+	password, err := readSecretFile(c.Storage.Postgres.PasswordPath)
+	if err != nil {
+		return fmt.Errorf("storage.postgres.password_path: %w", err)
+	}
+	c.Storage.Postgres.Password = password
+	if c.Storage.Postgres.DSN != "" {
+		c.Storage.Postgres.DSN = strings.Replace(c.Storage.Postgres.DSN, "%PASSWORD%", password, 1)
+	}
 	return nil
 }
 
@@ -2692,6 +2741,13 @@ func defaultConfig() *Config {
 				URI:      "mongodb://localhost:27017",
 				Database: "wallet",
 				Timeout:  10,
+			},
+			Postgres: PostgresConfig{
+				Port:         5432,
+				SSLMode:      "prefer",
+				Timeout:      10,
+				MaxOpenConns: 10,
+				MaxIdleConns: 2,
 			},
 		},
 		Logging: LoggingConfig{
@@ -2920,12 +2976,12 @@ func (c *Config) Validate() error {
 
 	// Storage type validation
 	switch c.Storage.Type {
-	case "memory", "mongodb":
+	case "memory", "mongodb", "postgres":
 		// Supported storage types
 	case "sqlite":
-		return fmt.Errorf("sqlite storage is not yet implemented - please use 'memory' or 'mongodb'")
+		return fmt.Errorf("sqlite storage is not yet implemented - please use 'memory', 'mongodb', or 'postgres'")
 	default:
-		return fmt.Errorf("invalid storage type: %s (must be memory or mongodb)", c.Storage.Type)
+		return fmt.Errorf("invalid storage type: %s (must be memory, mongodb, or postgres)", c.Storage.Type)
 	}
 
 	if err := c.validateTokenBlacklistBackend(); err != nil {
@@ -2942,6 +2998,24 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.MongoDB.KeyPath != "" && c.Storage.MongoDB.CertPath == "" {
 		return fmt.Errorf("mongodb.cert_path is required when mongodb.key_path is set")
+	}
+
+	if c.Storage.Type == "postgres" {
+		pg := c.Storage.Postgres
+		if pg.DSN == "" && (pg.Host == "" || pg.User == "" || pg.Database == "") {
+			return fmt.Errorf("postgres.dsn or postgres.host, postgres.user, and postgres.database are required when using postgres storage")
+		}
+		if pg.CertPath != "" && pg.KeyPath == "" {
+			return fmt.Errorf("postgres.key_path is required when postgres.cert_path is set")
+		}
+		if pg.KeyPath != "" && pg.CertPath == "" {
+			return fmt.Errorf("postgres.cert_path is required when postgres.key_path is set")
+		}
+		switch pg.QueryExecMode {
+		case "", "cache_statement", "cache_describe", "describe_exec", "exec", "simple_protocol":
+		default:
+			return fmt.Errorf("invalid postgres.query_exec_mode: %q", pg.QueryExecMode)
+		}
 	}
 
 	if err := c.rejectLegacyASEnabled(); err != nil {
