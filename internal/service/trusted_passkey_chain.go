@@ -10,7 +10,7 @@ import (
 	cbor "github.com/fxamacker/cbor/v2"
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
-	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
+	"github.com/sirosfoundation/siros-wallet-private-data/server"
 	"github.com/veraison/go-cose"
 	"go.uber.org/zap"
 	zapslog "go.uber.org/zap/exp/zapslog"

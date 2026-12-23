@@ -13,7 +13,7 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
-	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
+	"github.com/sirosfoundation/siros-wallet-private-data/server"
 )
 
 // Services aggregates all application services
