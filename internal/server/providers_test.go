@@ -822,7 +822,7 @@ func TestAuthProvider_PasskeyRoutes_RequireTAC(t *testing.T) {
 				token := signServerToken(t, key, issuer, claims.AccessTokenClaims{
 					Claims:   jwt.Claims{Subject: "user-123", Audience: jwt.Audience{"wallet-backend"}},
 					TenantID: string(domain.DefaultTenantID),
-					TAC:      tac,
+					TAC:      claims.TAC(tac),
 					ACR:      "urn:siros:acr:passkey",
 				})
 

@@ -315,3 +315,27 @@ func TestPasskeyRegisterFinish_BadRequest(t *testing.T) {
 		t.Errorf("expected 400, got %d", w.Code)
 	}
 }
+
+func TestPasskeyRegisterFinish_InvalidTrustedPasskeyChainStep_Is400(t *testing.T) {
+	mock := &mockWebAuthn{
+		finishRegErr: fmt.Errorf("refused: %w", service.ErrInvalidTrustedPasskeyChainStep),
+	}
+	router, _ := setupPasskeyHandlers(mock)
+
+	body, _ := json.Marshal(service.FinishRegistrationRequest{ChallengeID: "c1"})
+	req := httptest.NewRequest(http.MethodPost, "/auth/passkey/register/finish", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("response is not JSON: %v", err)
+	}
+	if resp["error"] != "invalid_trusted_passkey_chain_step" {
+		t.Fatalf("expected the chain step error code, got %q", resp["error"])
+	}
+}
