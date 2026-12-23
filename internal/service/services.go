@@ -6,6 +6,8 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
+	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
+
 	"github.com/sirosfoundation/go-wallet-backend/internal/assurance"
 	"github.com/sirosfoundation/go-wallet-backend/internal/engine"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
@@ -13,7 +15,6 @@ import (
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/sigalg"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/trust"
-	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
 )
 
 // Services aggregates all application services

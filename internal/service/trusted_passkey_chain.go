@@ -8,12 +8,13 @@ import (
 	"log/slog"
 
 	cbor "github.com/fxamacker/cbor/v2"
-	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
-	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
-	"github.com/sirosfoundation/siros-wallet-private-data/server"
+	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
 	"github.com/veraison/go-cose"
 	"go.uber.org/zap"
 	zapslog "go.uber.org/zap/exp/zapslog"
+
+	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
+	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 )
 
 func NewTrustedPasskeyChainService(store storage.Store, logger *zap.Logger) *privatedata.TrustedPasskeyChain {

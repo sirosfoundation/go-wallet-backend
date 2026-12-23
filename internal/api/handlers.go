@@ -15,13 +15,14 @@ import (
 	tokenauthclaims "github.com/sirosfoundation/go-tokenauth/claims"
 	"go.uber.org/zap"
 
+	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
+
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/embed"
 	"github.com/sirosfoundation/go-wallet-backend/internal/service"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 	"github.com/sirosfoundation/go-wallet-backend/pkg/taggedbinary"
-	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
 )
 
 // Handlers aggregates all HTTP handlers
@@ -651,13 +652,13 @@ func (h *Handlers) GetTrustedPasskeyChain(c *gin.Context) {
 
 	steps, err := chain.Steps(c.Request.Context(), userID)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
 	records, err := chain.PasskeyRecords(c.Request.Context(), userID)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
@@ -672,7 +673,7 @@ func (h *Handlers) GetTrustedPasskeyChain(c *gin.Context) {
 	if c.GetHeader("Accept") == "application/cbor" {
 		data, err := cbor.Marshal(body)
 		if err != nil {
-			privatedata.WriteError(c.Writer, c.Request, err)
+			_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 			return
 		}
 		c.Data(http.StatusOK, "application/cbor", data)
@@ -693,7 +694,7 @@ func (h *Handlers) UpdateTrustedPasskeyChain(c *gin.Context) {
 
 	steps, err := chain.Steps(c.Request.Context(), userID)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
@@ -708,7 +709,7 @@ func (h *Handlers) UpdateTrustedPasskeyChain(c *gin.Context) {
 		if errors.As(err, &tooLarge) {
 			err = privatedata.ErrStepTooLarge
 		}
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
@@ -719,12 +720,12 @@ func (h *Handlers) UpdateTrustedPasskeyChain(c *gin.Context) {
 		err = json.Unmarshal(raw, &upload)
 	}
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, privatedata.ErrStepUnmarshal)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, privatedata.ErrStepUnmarshal)
 		return
 	}
 
 	if err := chain.Append(c.Request.Context(), userID, upload.Step, upload.PasskeyRecords); err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
@@ -740,7 +741,7 @@ func (h *Handlers) GetPermits(c *gin.Context) {
 
 	permits, err := h.services.SessionPermits.AllValidPermits(c.Request.Context(), userID)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
@@ -757,13 +758,13 @@ func (h *Handlers) AddPermit(c *gin.Context) {
 	const limit = privatedata.PermitSizeLimit + 1
 	permit, err := io.ReadAll(io.LimitReader(c.Request.Body, limit))
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
 	err = h.services.SessionPermits.AddPermit(c.Request.Context(), userID, permit)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
@@ -779,13 +780,13 @@ func (h *Handlers) DeletePermit(c *gin.Context) {
 	hashText := c.Param("hash")
 	hash, err := privatedata.ParseHashString(hashText)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
 	err = h.services.SessionPermits.DeletePermit(c.Request.Context(), userID, hash)
 	if err != nil {
-		privatedata.WriteError(c.Writer, c.Request, err)
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
 		return
 	}
 
