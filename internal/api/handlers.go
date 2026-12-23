@@ -352,35 +352,6 @@ func (h *Handlers) GetAllVerifiers(c *gin.Context) {
 	c.JSON(200, verifiers)
 }
 
-// ProxyRequest handles proxied HTTP requests
-func (h *Handlers) ProxyRequest(c *gin.Context) {
-	var req service.ProxyRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-
-	resp, binaryData, err := h.services.Proxy.Execute(c.Request.Context(), &req)
-	if err != nil {
-		h.logger.Error("Proxy request failed", zap.Error(err))
-		c.JSON(500, gin.H{"error": "Proxy request failed"})
-		return
-	}
-
-	// Handle binary responses
-	if binaryData != nil {
-		// Forward headers
-		for key, value := range resp.Headers {
-			c.Header(key, value)
-		}
-		c.Data(resp.Status, resp.Headers["Content-Type"], binaryData)
-		return
-	}
-
-	// Return JSON response with status, headers, and data
-	c.JSON(200, resp)
-}
-
 // Helper handlers
 
 // GetCertificate fetches the SSL certificate chain from a URL

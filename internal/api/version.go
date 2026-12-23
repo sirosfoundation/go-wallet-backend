@@ -28,7 +28,6 @@ var roleCapabilities = map[string][]string{
 	"backend": {
 		"webauthn",
 		"storage",
-		"proxy",
 		"refresh-tokens",
 	},
 	"registry": {
@@ -55,7 +54,6 @@ var APICapabilities = map[int][]string{
 	APIVersion1: {
 		"webauthn",
 		"storage",
-		"proxy",
 		"multi-tenancy",
 		"vctm-registry",
 		"refresh-tokens",

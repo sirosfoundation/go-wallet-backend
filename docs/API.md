@@ -483,35 +483,6 @@ built not to learn or keep that:
 
 ---
 
-### Proxy
-
-#### POST /proxy
-
-Proxy a request to an external service.
-
-**Request:**
-```json
-{
-  "url": "https://external-api.example.com/endpoint",
-  "method": "POST",
-  "headers": {
-    "Content-Type": "application/json"
-  },
-  "body": {...}
-}
-```
-
-**Response:**
-```json
-{
-  "status": 200,
-  "headers": {...},
-  "body": {...}
-}
-```
-
----
-
 ## Error Responses
 
 All endpoints may return error responses in the following format:

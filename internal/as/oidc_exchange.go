@@ -8,7 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
+
+	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
 )
 
 // oidcTokenResponse is the response from the OIDC token endpoint.
@@ -44,7 +45,7 @@ func exchangeCode(ctx context.Context, client *http.Client, tokenEndpoint, code,
 	req.Header.Set("Accept", "application/json")
 
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		return nil, fmt.Errorf("as: token exchange: %w", oidc.ErrNoHTTPClient)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

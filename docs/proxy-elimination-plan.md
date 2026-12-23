@@ -1,5 +1,7 @@
 # Proxy Elimination Implementation Plan
 
+> **Status:** the `/proxy` endpoint, its handler and service, and the `features.proxy_enabled` and `features.websocket_required` settings are removed. Credential flows run through the engine. The sections below are kept as the design record.
+
 ## Overview
 
 This document outlines the implementation plan for eliminating the open HTTP proxy

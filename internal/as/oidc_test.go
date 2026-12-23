@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+
+	"github.com/sirosfoundation/go-wallet-backend/pkg/oidc"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sirosfoundation/go-wallet-backend/pkg/config"
 )
@@ -42,7 +46,7 @@ func TestExchangeCode_Success(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	resp, err := exchangeCode(t.Context(), nil, ts.URL, "test-code", "client-1", "https://example.com/callback", "test-verifier")
+	resp, err := exchangeCode(t.Context(), http.DefaultClient, ts.URL, "test-code", "client-1", "https://example.com/callback", "test-verifier")
 	if err != nil {
 		t.Fatalf("exchangeCode: %v", err)
 	}
@@ -64,7 +68,7 @@ func TestExchangeCode_MissingIDToken(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := exchangeCode(t.Context(), nil, ts.URL, "code", "client", "https://example.com/cb", "verifier")
+	_, err := exchangeCode(t.Context(), http.DefaultClient, ts.URL, "code", "client", "https://example.com/cb", "verifier")
 	if err == nil {
 		t.Fatal("expected error for missing id_token")
 	}
@@ -77,7 +81,7 @@ func TestExchangeCode_ErrorResponse(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := exchangeCode(t.Context(), nil, ts.URL, "bad-code", "client", "https://example.com/cb", "verifier")
+	_, err := exchangeCode(t.Context(), http.DefaultClient, ts.URL, "bad-code", "client", "https://example.com/cb", "verifier")
 	if err == nil {
 		t.Fatal("expected error for bad status")
 	}
@@ -159,4 +163,15 @@ func TestHashNonce(t *testing.T) {
 	if hashNonce("different") == hash1 {
 		t.Error("different nonces should produce different hashes")
 	}
+}
+
+// The token exchange has no default client either.
+func TestExchangeCode_NoHTTPClient(t *testing.T) {
+	var hits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer ts.Close()
+
+	_, err := exchangeCode(t.Context(), nil, ts.URL, "code", "client", "https://example.com/cb", "verifier")
+	require.ErrorIs(t, err, oidc.ErrNoHTTPClient)
+	require.Zero(t, hits.Load())
 }

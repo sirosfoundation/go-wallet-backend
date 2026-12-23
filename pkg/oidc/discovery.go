@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"go.uber.org/zap"
 )
@@ -38,6 +37,9 @@ func (v *Validator) fetchDiscovery(ctx context.Context) (*DiscoveryDocument, err
 
 	req.Header.Set("Accept", "application/json")
 
+	if v.httpClient == nil {
+		return nil, ErrNoHTTPClient
+	}
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch discovery document: %w", err)
@@ -76,7 +78,7 @@ func (v *Validator) fetchDiscovery(ctx context.Context) (*DiscoveryDocument, err
 }
 
 // DiscoverProvider fetches the OIDC configuration for a given issuer.
-// If httpClient is nil, a default client with 10s timeout is used.
+// A nil httpClient is refused with ErrNoHTTPClient.
 // This is a standalone function for use outside the Validator.
 //
 // The returned document's `issuer` field is validated against the requested
@@ -97,9 +99,7 @@ func DiscoverProvider(ctx context.Context, issuer string, httpClient *http.Clien
 	req.Header.Set("Accept", "application/json")
 
 	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout: 10 * time.Second, // Apply reasonable timeout to avoid indefinite hangs
-		}
+		return nil, ErrNoHTTPClient
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

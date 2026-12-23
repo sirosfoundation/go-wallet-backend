@@ -66,9 +66,6 @@ func TestNewServices(t *testing.T) {
 	if services.Keystore == nil {
 		t.Error("expected Keystore service to be initialized")
 	}
-	if services.Proxy == nil {
-		t.Error("expected Proxy service to be initialized")
-	}
 	if services.Helper == nil {
 		t.Error("expected Helper service to be initialized")
 	}

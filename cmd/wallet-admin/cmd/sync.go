@@ -560,9 +560,14 @@ func buildOIDCGateBody(gate *SyncOIDCGate) map[string]interface{} {
 	if gate.LoginOP != nil {
 		body["login_op"] = buildOIDCProviderBody(gate.LoginOP)
 	}
-	if len(gate.RequiredClaims) > 0 {
-		body["required_claims"] = gate.RequiredClaims
+	// Always sent: the file states the gate's required claims. The admin API
+	// keeps the stored claims when the member is absent and clears them on an
+	// empty object, so a file without claims sends {}.
+	claims := gate.RequiredClaims
+	if claims == nil {
+		claims = map[string]any{}
 	}
+	body["required_claims"] = claims
 	return body
 }
 
