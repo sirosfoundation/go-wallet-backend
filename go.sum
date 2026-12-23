@@ -149,8 +149,8 @@ github.com/sirosfoundation/go-siros-set v0.1.0 h1:MN9AM3DXD05h+siUeMiV5Gjjte4Rx1
 github.com/sirosfoundation/go-siros-set v0.1.0/go.mod h1:HmgBclV01wp81itz2gYpn91L8lABWwxpbE38rkR1y20=
 github.com/sirosfoundation/go-spocp v0.1.0 h1:fH/jrSHS8vc+KfAzJmq3fE9OH69ShRgL7G1ihb9FCPs=
 github.com/sirosfoundation/go-spocp v0.1.0/go.mod h1:a6WtxG5hnsUzcqUt5iHmSMvyX4PLUPMDFK7FLoDMSMs=
-github.com/sirosfoundation/go-tokenauth v0.7.1 h1:9nDMjrTJK34x5J06M6Q+M3Cuf/Ie0sK3xaM5qxTqLXk=
-github.com/sirosfoundation/go-tokenauth v0.7.1/go.mod h1:9qWCQYPq6VRiR8zDSs+acdSG4wj+l9upNTYK0rfcqsM=
+github.com/sirosfoundation/go-tokenauth v0.7.2 h1:6oucj5PlCVoxDsf2EpWL+hqdzZUaliNi0tSeIkHn1Oc=
+github.com/sirosfoundation/go-tokenauth v0.7.2/go.mod h1:Ifk0ExQ7Pg8x5wlUBNB8Fo2EaiJx2ztgHVJ7LvdKqbY=
 github.com/sirosfoundation/go-trust v0.34.2 h1:bziATskTPofwY2gdnDS/ApoOE9TE1N1WG4CcsLBDk3I=
 github.com/sirosfoundation/go-trust v0.34.2/go.mod h1:0c2WHcrIQWZ3bwph7H7++9B/jBTNGZIY+4RZT6j0L+M=
 github.com/sirosfoundation/go-ts11client v0.0.0-20260820233304-8809951d6f67 h1:eJT3WaDRt6dPJMuob9cNDREkEaKCKVCPkIgQMP2ISos=
