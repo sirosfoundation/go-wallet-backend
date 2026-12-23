@@ -88,7 +88,7 @@ func TestPrivateData(t *testing.T) {
 		etag := getResp.Header("X-Private-Data-ETag")
 
 		// Update with new data
-		newData := PrivateDataContainer(MockCredentialID, "c3RhbGU")
+		newData := PrivateDataContainer(user.UUID.String(), "new")
 		newDataB64 := base64.RawURLEncoding.EncodeToString(newData)
 		updateReq := map[string]interface{}{"$b64u": newDataB64}
 
@@ -111,7 +111,7 @@ func TestPrivateData(t *testing.T) {
 	t.Run("POST refuses a container of another account with 422", func(t *testing.T) {
 		before := h.AuthGET(user, "/user/session/private-data").Header("X-Private-Data-ETag")
 
-		foreign := PrivateDataContainer(base64.RawURLEncoding.EncodeToString([]byte("someone-elses-credential")))
+		foreign := PrivateDataContainer("00000000-0000-0000-0000-000000000000")
 		resp := h.AuthPOST(user, "/user/session/private-data", map[string]interface{}{
 			"$b64u": base64.RawURLEncoding.EncodeToString(foreign),
 		})

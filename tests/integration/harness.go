@@ -531,14 +531,11 @@ func (h *TestHarness) CreateTestUser(displayName string) *TestUser {
 // credential CreateTestUserWithCredentials registers.
 var MockCredentialID = base64.RawURLEncoding.EncodeToString([]byte("mock-credential-id-1"))
 
-// PrivateDataContainer builds a privatedata container {mainKey, prfKeys[], jwe}
-// with one prfKeys entry per stored-format credential ID.
-func PrivateDataContainer(credentialIDs ...string) []byte {
-	prfKeys := make([]map[string]any, 0, len(credentialIDs))
-	for _, id := range credentialIDs {
-		prfKeys = append(prfKeys, map[string]any{"credentialId": map[string]string{"$b64u": id}})
-	}
-	b, err := json.Marshal(map[string]any{"mainKey": map[string]any{}, "prfKeys": prfKeys, "jwe": "a.b.c.d.e"})
+// PrivateDataContainer builds a {userId, ciphertext} container. A label
+// changes the ciphertext, so the ETag changes too.
+func PrivateDataContainer(userID string, label ...string) []byte {
+	ciphertext := base64.RawURLEncoding.EncodeToString([]byte("ciphertext" + fmt.Sprint(label)))
+	b, err := json.Marshal(map[string]any{"userId": userID, "ciphertext": map[string]string{"$b64u": ciphertext}})
 	if err != nil {
 		panic(err)
 	}
@@ -556,7 +553,7 @@ func (h *TestHarness) CreateTestUserWithCredentials(displayName string) *TestUse
 	userID := domain.NewUserID()
 	now := time.Now()
 	did := fmt.Sprintf("did:key:%s", userID.String())
-	privateData := PrivateDataContainer(MockCredentialID)
+	privateData := PrivateDataContainer(userID.String())
 
 	// Create a mock credential
 	credential := domain.WebauthnCredential{

@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -480,5 +481,38 @@ func TestUser_EffectivePrivateDataETag(t *testing.T) {
 	}
 	if (&User{}).EffectivePrivateDataETag() == "" {
 		t.Error("must never return an empty ETag")
+	}
+}
+
+func TestUser_Clone_PrivateDataChainAndPermits(t *testing.T) {
+	u := &User{
+		UUID:                NewUserID(),
+		TrustedPasskeyChain: [][]byte{[]byte("step-0"), []byte("step-1")},
+		PasskeyRecords:      [][]byte{[]byte("record-0")},
+		Permits:             map[string][]byte{"hash": []byte("permit")},
+	}
+	c := u.Clone()
+
+	if !reflect.DeepEqual(c.TrustedPasskeyChain, u.TrustedPasskeyChain) ||
+		!reflect.DeepEqual(c.PasskeyRecords, u.PasskeyRecords) ||
+		!reflect.DeepEqual(c.Permits, u.Permits) {
+		t.Fatalf("clone differs from the original: %+v", c)
+	}
+
+	// Changing the clone must leave the original as it was.
+	c.TrustedPasskeyChain[0][0] = 'X'
+	c.TrustedPasskeyChain = append(c.TrustedPasskeyChain, []byte("step-2"))
+	c.PasskeyRecords[0][0] = 'X'
+	c.Permits["hash"][0] = 'X'
+	c.Permits["other"] = []byte("permit-2")
+
+	if string(u.TrustedPasskeyChain[0]) != "step-0" || len(u.TrustedPasskeyChain) != 2 {
+		t.Errorf("TrustedPasskeyChain is shared with the clone: %q", u.TrustedPasskeyChain)
+	}
+	if string(u.PasskeyRecords[0]) != "record-0" {
+		t.Errorf("PasskeyRecords is shared with the clone: %q", u.PasskeyRecords)
+	}
+	if string(u.Permits["hash"]) != "permit" || len(u.Permits) != 1 {
+		t.Errorf("Permits is shared with the clone: %q", u.Permits)
 	}
 }

@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"time"
 
+	cbor "github.com/fxamacker/cbor/v2"
 	"github.com/gin-gonic/gin"
 	tokenauthclaims "github.com/sirosfoundation/go-tokenauth/claims"
 	"go.uber.org/zap"
+
+	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
 
 	"github.com/sirosfoundation/go-wallet-backend/internal/domain"
 	"github.com/sirosfoundation/go-wallet-backend/internal/embed"
@@ -624,6 +627,172 @@ func (h *Handlers) UpdatePrivateData(c *gin.Context) {
 	c.Status(204)
 }
 
+// The library example's shape, so frontends written against it work here.
+type trustedPasskeyChainBody struct {
+	Steps          [][]byte `json:"steps" cbor:"steps"`
+	PasskeyRecords [][]byte `json:"passkey_records" cbor:"passkey_records"`
+}
+
+type trustedPasskeyChainUpload struct {
+	Step           []byte   `json:"step" cbor:"step"`
+	PasskeyRecords [][]byte `json:"passkey_records" cbor:"passkey_records"`
+}
+
+// Room for a step and 8 new records, doubled since JSON carries bytes as base64.
+const trustedPasskeyChainUploadLimit = 2 * (privatedata.ChainStepSizeLimit + 8*privatedata.PasskeyRecordSizeLimit)
+
+func (h *Handlers) GetTrustedPasskeyChain(c *gin.Context) {
+	chain := h.services.TrustedPasskeyChain
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	steps, err := chain.Steps(c.Request.Context(), userID)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	records, err := chain.PasskeyRecords(c.Request.Context(), userID)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	body := trustedPasskeyChainBody{Steps: steps, PasskeyRecords: records}
+	if body.Steps == nil {
+		body.Steps = [][]byte{}
+	}
+	if body.PasskeyRecords == nil {
+		body.PasskeyRecords = [][]byte{}
+	}
+
+	if c.GetHeader("Accept") == "application/cbor" {
+		data, err := cbor.Marshal(body)
+		if err != nil {
+			_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+			return
+		}
+		c.Data(http.StatusOK, "application/cbor", data)
+		return
+	}
+	c.JSON(http.StatusOK, body)
+}
+
+// UpdateTrustedPasskeyChain appends a step to the user's chain if it exists.
+func (h *Handlers) UpdateTrustedPasskeyChain(c *gin.Context) {
+	chain := h.services.TrustedPasskeyChain
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	steps, err := chain.Steps(c.Request.Context(), userID)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	if len(steps) == 0 {
+		c.JSON(http.StatusForbidden, "no chain for this account")
+		return
+	}
+
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, trustedPasskeyChainUploadLimit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			err = privatedata.ErrStepTooLarge
+		}
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	var upload trustedPasskeyChainUpload
+	if c.ContentType() == "application/cbor" {
+		err = cbor.Unmarshal(raw, &upload)
+	} else {
+		err = json.Unmarshal(raw, &upload)
+	}
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, privatedata.ErrStepUnmarshal)
+		return
+	}
+
+	if err := chain.Append(c.Request.Context(), userID, upload.Step, upload.PasskeyRecords); err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handlers) GetPermits(c *gin.Context) {
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	permits, err := h.services.SessionPermits.AllValidPermits(c.Request.Context(), userID)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.JSON(200, permits)
+}
+
+func (h *Handlers) AddPermit(c *gin.Context) {
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	const limit = privatedata.PermitSizeLimit + 1
+	permit, err := io.ReadAll(io.LimitReader(c.Request.Body, limit))
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	err = h.services.SessionPermits.AddPermit(c.Request.Context(), userID, permit)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.Status(204)
+}
+
+func (h *Handlers) DeletePermit(c *gin.Context) {
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+	hashText := c.Param("hash")
+	hash, err := privatedata.ParseHashString(hashText)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	err = h.services.SessionPermits.DeletePermit(c.Request.Context(), userID, hash)
+	if err != nil {
+		_, _ = privatedata.WriteError(c.Writer, c.Request, err)
+		return
+	}
+
+	c.Status(204)
+}
+
 // maxConfiguredASTokenTTL returns the longest lifetime the AS is configured
 // to issue an access token for, across DefaultTokenTTL and every
 // per-audience override in AudienceTTLs - used by Logout to size a
@@ -926,10 +1095,8 @@ func (h *Handlers) DeleteWebAuthnCredential(c *gin.Context) {
 		return
 	}
 
-	// A request without privateData is refused (422) rather than keeping the
-	// old container, which still lists the deleted passkey. An empty body is
-	// read as "no privateData"; a non-empty body that does not parse is a 400,
-	// never treated as empty.
+	// A non-empty body that does not parse is a 400, never read as "no
+	// privateData", so a client bug can't silently skip the upload.
 	var req struct {
 		PrivateData *taggedbinary.TaggedBytes `json:"privateData"`
 	}
@@ -982,6 +1149,83 @@ func (h *Handlers) DeleteWebAuthnCredential(c *gin.Context) {
 	}
 
 	c.Header("X-Private-Data-ETag", newEtag)
+	c.Status(204)
+}
+
+func (h *Handlers) FinishAddPasskey(c *gin.Context) {
+	if h.services.WebAuthn == nil {
+		c.JSON(503, gin.H{"error": "WebAuthn not available"})
+		return
+	}
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	var req service.FinishAddPasskeyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+
+	tenantID, _ := h.getTenantID(c)
+	credentialID, err := h.services.WebAuthn.FinishAddPasskey(
+		c.Request.Context(),
+		domain.UserIDFromString(userID),
+		tenantID,
+		&req,
+	)
+	if err != nil {
+		h.logger.Error("Failed to finish adding passkey", zap.Error(err))
+		switch {
+		case respondStorageUnavailable(c, err):
+		case errors.Is(err, service.ErrChallengeNotFound), errors.Is(err, service.ErrChallengeExpired):
+			c.JSON(404, gin.H{})
+		case errors.Is(err, service.ErrVerificationFailed):
+			c.JSON(400, gin.H{"error": "Registration response could not be verified"})
+		case errors.Is(err, service.ErrTenantAccessDenied), errors.Is(err, storage.ErrNotFound):
+			c.JSON(403, gin.H{})
+		case errors.Is(err, service.ErrAAGUIDBlacklisted):
+			c.JSON(403, gin.H{"error": "Authenticator not allowed"})
+		default:
+			c.JSON(500, gin.H{})
+		}
+		return
+	}
+
+	c.JSON(200, gin.H{"credentialId": credentialID})
+}
+
+func (h *Handlers) DeletePasskey(c *gin.Context) {
+	credentialID := c.Param("id")
+	if credentialID == "" {
+		c.JSON(400, gin.H{"error": "Credential ID required"})
+		return
+	}
+
+	userID, ok := contextUserID(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Unauthorized"})
+		return
+	}
+
+	err := h.services.User.DeletePasskey(c.Request.Context(), domain.UserIDFromString(userID), credentialID)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			c.JSON(404, gin.H{"error": "Credential not found"})
+		case errors.Is(err, service.ErrLastWebAuthnCredential):
+			c.JSON(409, gin.H{"error": "Cannot delete last credential"})
+		case respondStorageUnavailable(c, err):
+		default:
+			h.logger.Error("Failed to delete passkey", zap.Error(err))
+			c.JSON(500, gin.H{"error": "Failed to delete credential"})
+		}
+		return
+	}
+
 	c.Status(204)
 }
 

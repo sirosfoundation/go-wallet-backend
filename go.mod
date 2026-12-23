@@ -27,11 +27,13 @@ require (
 	github.com/sirosfoundation/go-tokenauth v0.7.2
 	github.com/sirosfoundation/go-trust v0.34.2
 	github.com/sirosfoundation/go-ts11client v0.0.0-20260820233304-8809951d6f67
+	github.com/sirosfoundation/siros-wallet-private-data/server v0.1.0-beta.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/veraison/go-cose v1.3.0
 	go.mongodb.org/mongo-driver v1.17.10
 	go.uber.org/zap v1.28.0
+	go.uber.org/zap/exp v0.3.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.16.0

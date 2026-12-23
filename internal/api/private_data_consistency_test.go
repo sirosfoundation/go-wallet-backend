@@ -74,7 +74,7 @@ func TestPrivateData_ConcurrentPostsSameIfMatch(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			w := postPrivateData(router, testPrivateDataContainer(testCredID("1"), testCredID(strconv.Itoa(i))), etag)
+			w := postPrivateData(router, testPrivateDataContainer(user.UUID.String(), strconv.Itoa(i)), etag)
 			codes[i] = w.Code
 		}(i)
 	}
@@ -151,7 +151,7 @@ func TestPrivateData_NotRolledBackByConcurrentWriters(t *testing.T) {
 
 	var last []byte
 	for i := 0; i < iterations; i++ {
-		last = testPrivateDataContainer(testCredID("1"), testCredID(strconv.Itoa(i)))
+		last = testPrivateDataContainer(user.UUID.String(), strconv.Itoa(i))
 		w := postPrivateData(router, last, etag)
 		if w.Code != http.StatusNoContent {
 			close(done)
@@ -224,7 +224,7 @@ func TestDeleteWebAuthnCredential_WithPrivateDataUpdatesIt(t *testing.T) {
 	router.POST("/webauthn/credential/:id/delete", authMiddlewareForUser(user), handlers.DeleteWebAuthnCredential)
 
 	_, etag, _ := handlers.services.User.GetPrivateData(context.Background(), user.UUID)
-	newData := testPrivateDataContainer(testCredID("1"))
+	newData := testPrivateDataContainer(user.UUID.String(), "new")
 	body, _ := json.Marshal(map[string]any{"privateData": taggedbinary.TaggedBytes(newData)})
 
 	w := httptest.NewRecorder()
@@ -268,7 +268,7 @@ func TestGetPrivateData_EmptyStoredETag(t *testing.T) {
 	}
 
 	// The computed ETag must be usable for a conditional POST.
-	if w := postPrivateData(router, testPrivateDataContainer(testCredID("1"), testCredID("next")), wantETag); w.Code != http.StatusNoContent {
+	if w := postPrivateData(router, testPrivateDataContainer(user.UUID.String(), "next"), wantETag); w.Code != http.StatusNoContent {
 		t.Errorf("conditional POST with computed ETag: expected 204, got %d", w.Code)
 	}
 }

@@ -72,6 +72,9 @@ or session cookie as appropriate for the route group.
 | POST | `/user/session/webauthn/register-finish` | `i` | |
 | POST | `/user/session/webauthn/credential/:id/rename` | `w` | |
 | POST | `/user/session/webauthn/credential/:id/delete` | `d` | |
+| POST | `/user/session/passkeys/begin` | `i` | |
+| POST | `/user/session/passkeys/finish` | `i` | Doesn't touch private data |
+| DELETE | `/user/session/passkeys/:id` | `d` | Doesn't touch private data |
 | GET | `/issuer/all` | `l` | |
 | GET | `/issuer/:id/metadata` | `r` | |
 | GET | `/verifier/all` | `l` | |

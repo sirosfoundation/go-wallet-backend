@@ -180,11 +180,29 @@ func (p *AuthProvider) RegisterRoutes(router *gin.Engine) {
 			// hold a valid token at all.
 			session.POST("/logout", middleware.MustHaveTAC(""), p.handlers.Logout)
 
+			privateData := session.Group("/private-data")
+			{
+				// Trusted passkey chain
+				privateData.GET("/chain", middleware.MustHaveTAC("r"), p.handlers.GetTrustedPasskeyChain)
+				privateData.PUT("/chain", middleware.MustHaveTAC("w"), p.handlers.UpdateTrustedPasskeyChain)
+
+				// Session permits
+				privateData.GET("/permits", middleware.MustHaveTAC("r"), p.handlers.GetPermits)
+				privateData.PUT("/permits", middleware.MustHaveTAC("w"), p.handlers.AddPermit)
+				privateData.DELETE("/permits/:hash", middleware.MustHaveTAC("d"), p.handlers.DeletePermit)
+			}
+
 			// WebAuthn credential management
 			session.POST("/webauthn/register-begin", middleware.MustHaveTAC("i"), p.handlers.StartAddWebAuthnCredential)
 			session.POST("/webauthn/register-finish", middleware.MustHaveTAC("i"), p.handlers.FinishAddWebAuthnCredential)
 			session.POST("/webauthn/credential/:id/rename", middleware.MustHaveTAC("w"), p.handlers.RenameWebAuthnCredential)
 			session.POST("/webauthn/credential/:id/delete", middleware.MustHaveTAC("d"), p.handlers.DeleteWebAuthnCredential)
+
+			// The webauthn routes above also write private data; they are kept
+			// for frontends that still send it.
+			session.POST("/passkeys/begin", middleware.MustHaveTAC("i"), p.handlers.StartAddWebAuthnCredential)
+			session.POST("/passkeys/finish", middleware.MustHaveTAC("i"), p.handlers.FinishAddPasskey)
+			session.DELETE("/passkeys/:id", middleware.MustHaveTAC("d"), p.handlers.DeletePasskey)
 		}
 		protected.DELETE("/user/session", middleware.MustHaveTAC("d"), p.handlers.DeleteUser)
 

@@ -115,7 +115,7 @@ func TestFinishAddCredential_PrivateDataAtomicWithAppend(t *testing.T) {
 		u, err := setup.store.Users().GetByID(ctx, userID)
 		require.NoError(t, err)
 
-		newData := testPrivateDataContainer(testCredID("e"))
+		newData := testPrivateDataContainer(userID.String())
 		resp, err := finish(t, newData, u.EffectivePrivateDataETag())
 		require.NoError(t, err)
 

@@ -6,6 +6,8 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
+	privatedata "github.com/sirosfoundation/siros-wallet-private-data/server"
+
 	"github.com/sirosfoundation/go-wallet-backend/internal/assurance"
 	"github.com/sirosfoundation/go-wallet-backend/internal/engine"
 	"github.com/sirosfoundation/go-wallet-backend/internal/storage"
@@ -17,22 +19,24 @@ import (
 
 // Services aggregates all application services
 type Services struct {
-	User             *UserService
-	Tenant           *TenantService
-	UserTenant       *UserTenantService
-	WebAuthn         *WebAuthnService
-	Credential       *CredentialService
-	Issuer           *IssuerService
-	Verifier         *VerifierService
-	Keystore         *KeystoreService
-	Helper           *HelperService
-	WalletProvider   *WalletProviderService
-	WIA              *WIAService
-	Status           *StatusService // verified Token Status List API; nil when status_check.enabled is false
-	FIDO2Attestation *FIDO2AttestationService
-	TokenBlacklist   *TokenBlacklist
-	ChallengeCleanup *ChallengeCleanupWorker
-	AAGUIDValidator  *AAGUIDValidator
+	User                *UserService
+	Tenant              *TenantService
+	UserTenant          *UserTenantService
+	WebAuthn            *WebAuthnService
+	Credential          *CredentialService
+	Issuer              *IssuerService
+	Verifier            *VerifierService
+	Keystore            *KeystoreService
+	Helper              *HelperService
+	WalletProvider      *WalletProviderService
+	WIA                 *WIAService
+	Status              *StatusService // verified Token Status List API; nil when status_check.enabled is false
+	FIDO2Attestation    *FIDO2AttestationService
+	TokenBlacklist      *TokenBlacklist
+	ChallengeCleanup    *ChallengeCleanupWorker
+	AAGUIDValidator     *AAGUIDValidator
+	TrustedPasskeyChain *privatedata.TrustedPasskeyChain
+	SessionPermits      *privatedata.SessionPermits
 }
 
 // registerAppAttestAssertionVerifier registers the App Attest assertion
@@ -176,23 +180,28 @@ func NewServices(store storage.Store, cfg *config.Config, logger *zap.Logger) *S
 	userSvc.SetTokenBlacklist(tokenBlacklist)
 	trustSvc := engine.NewTrustService(cfg, logger)
 
+	trustedPasskeyChain := NewTrustedPasskeyChainService(store, logger)
+	sessionPermits := NewSessionPermitsService(store, trustedPasskeyChain, logger)
+
 	return &Services{
-		User:             userSvc,
-		Tenant:           NewTenantService(store, logger),
-		UserTenant:       NewUserTenantService(store, logger),
-		WebAuthn:         webauthnSvc,
-		Credential:       NewCredentialService(store, cfg, logger),
-		Issuer:           NewIssuerService(store, logger),
-		Verifier:         NewVerifierService(store, logger),
-		Keystore:         NewKeystoreService(store, cfg, logger),
-		Helper:           NewHelperService(logger, cfg.HTTPClient),
-		WalletProvider:   wpSvc,
-		WIA:              wiaSvc,
-		Status:           NewStatusService(cfg, trustSvc, logger.Named("status")),
-		FIDO2Attestation: fido2Svc,
-		TokenBlacklist:   tokenBlacklist,
-		ChallengeCleanup: NewChallengeCleanupWorker(cfg.Security.ChallengeCleanup, store, logger),
-		AAGUIDValidator:  aaguidValidator,
+		User:                userSvc,
+		TrustedPasskeyChain: trustedPasskeyChain,
+		SessionPermits:      sessionPermits,
+		Tenant:              NewTenantService(store, logger),
+		UserTenant:          NewUserTenantService(store, logger),
+		WebAuthn:            webauthnSvc,
+		Credential:          NewCredentialService(store, cfg, logger),
+		Issuer:              NewIssuerService(store, logger),
+		Verifier:            NewVerifierService(store, logger),
+		Keystore:            NewKeystoreService(store, cfg, logger),
+		Helper:              NewHelperService(logger, cfg.HTTPClient),
+		WalletProvider:      wpSvc,
+		WIA:                 wiaSvc,
+		Status:              NewStatusService(cfg, trustSvc, logger.Named("status")),
+		FIDO2Attestation:    fido2Svc,
+		TokenBlacklist:      tokenBlacklist,
+		ChallengeCleanup:    NewChallengeCleanupWorker(cfg.Security.ChallengeCleanup, store, logger),
+		AAGUIDValidator:     aaguidValidator,
 	}
 }
 

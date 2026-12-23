@@ -806,6 +806,50 @@ func TestStorageProvider_RequireTAC_AllowsSufficientPermission(t *testing.T) {
 	}
 }
 
+func TestAuthProvider_PasskeyRoutes_RequireTAC(t *testing.T) {
+	routes := []struct {
+		method, path, needs string
+	}{
+		{http.MethodPost, "/user/session/passkeys/begin", "i"},
+		{http.MethodPost, "/user/session/passkeys/finish", "i"},
+		{http.MethodDelete, "/user/session/passkeys/some-id", "d"},
+	}
+	for _, rt := range routes {
+		for _, tac := range []string{"rwl", "rwl" + rt.needs} {
+			t.Run(rt.method+" "+rt.path+" tac="+tac, func(t *testing.T) {
+				v, key, issuer := setupServerTokenValidatorTest(t)
+				provider := newTestBackendProviderWithValidator(t, v)
+				token := signServerToken(t, key, issuer, claims.AccessTokenClaims{
+					Claims:   jwt.Claims{Subject: "user-123", Audience: jwt.Audience{"wallet-backend"}},
+					TenantID: string(domain.DefaultTenantID),
+					TAC:      claims.TAC(tac),
+					ACR:      "urn:siros:acr:passkey",
+				})
+
+				router := gin.New()
+				provider.RegisterRoutes(router)
+
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(`{}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+token)
+				router.ServeHTTP(w, req)
+
+				refused := strings.Contains(w.Body.String(), "Insufficient permissions")
+				if tac == "rwl" && (w.Code != http.StatusForbidden || !refused) {
+					t.Fatalf("expected the TAC gate to refuse, got %d: %s", w.Code, w.Body.String())
+				}
+				if tac != "rwl" && refused {
+					t.Fatalf("expected tac=%s to pass the TAC gate, got %d: %s", tac, w.Code, w.Body.String())
+				}
+				if w.Code == http.StatusNotFound && w.Body.String() == "404 page not found" {
+					t.Fatalf("route not registered")
+				}
+			})
+		}
+	}
+}
+
 func TestAuthProvider_RegisterRoutes_NoCacheCoverage(t *testing.T) {
 	logger := zap.NewNop()
 	cfg := minimalTestConfig()

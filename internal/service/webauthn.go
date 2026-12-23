@@ -470,6 +470,13 @@ type FinishRegistrationRequest struct {
 	Keys        taggedbinary.TaggedBytes `json:"keys,omitempty"`
 	PrivateData taggedbinary.TaggedBytes `json:"privateData,omitempty"`
 
+	// TrustedPasskeyChainStep, when set, is the first step of the account's
+	// trusted passkey chain. It must list and be signed by the new passkey.
+	TrustedPasskeyChainStep taggedbinary.TaggedBytes `json:"trustedPasskeyChainStep,omitempty"`
+
+	// The step lists passkeys by record hash, so the records travel with it.
+	TrustedPasskeyChainPasskeyRecords []taggedbinary.TaggedBytes `json:"trustedPasskeyChainPasskeyRecords,omitempty"`
+
 	// OIDCGateBinding contains optional OIDC identity binding info (set by handler)
 	// This is populated from the OIDC gate middleware result when bind_identity is true
 	OIDCGateBinding *OIDCGateBinding `json:"-"` // Do not bind from JSON
@@ -759,6 +766,19 @@ func (s *WebAuthnService) FinishRegistration(ctx context.Context, req *FinishReg
 		)
 	}
 
+	// Refuse a bad chain step before the invite is claimed or the user is created.
+	var chainRecords [][]byte
+	if len(req.TrustedPasskeyChainStep) > 0 {
+		records := make([][]byte, len(req.TrustedPasskeyChainPasskeyRecords))
+		for i, record := range req.TrustedPasskeyChainPasskeyRecords {
+			records[i] = record
+		}
+		chainRecords, err = validateFirstChainStep(ctx, req.TrustedPasskeyChainStep, records, credential.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Create the user with the credential
 	credNickname := req.Nickname
 	if credNickname == "" {
@@ -800,9 +820,14 @@ func (s *WebAuthnService) FinishRegistration(ctx context.Context, req *FinishReg
 		UpdatedAt: now,
 	}
 
+	if len(req.TrustedPasskeyChainStep) > 0 {
+		user.TrustedPasskeyChain = [][]byte{req.TrustedPasskeyChainStep}
+		user.PasskeyRecords = chainRecords
+	}
+
 	if len(user.PrivateData) > 0 {
 		// Refuse before the invite is claimed or the user is created.
-		if err := validatePrivateDataOwnership(s.logger, userID, user.WebauthnCredentials, user.PrivateData); err != nil {
+		if err := validatePrivateDataUser(s.logger, userID, user.PrivateData); err != nil {
 			return nil, err
 		}
 		user.PrivateDataETag = domain.ComputePrivateDataETag(user.PrivateData)
@@ -1675,10 +1700,79 @@ type FinishAddCredentialResponse struct {
 // tenantID is the tenant of the caller's session and must be the one the
 // challenge was begun in.
 func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain.UserID, tenantID domain.TenantID, req *FinishAddCredentialRequest, ifMatch string) (*FinishAddCredentialResponse, error) {
+	newCred, err := s.verifyNewCredential(ctx, userID, tenantID, req.ChallengeID, req.Credential, req.Nickname)
+	if err != nil {
+		return nil, err
+	}
+
+	// Atomically append the credential and (optionally) replace private data,
+	// checking the private data ETag against the current record.
+	stored, err := s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
+		if len(req.PrivateData) > 0 && ifMatch != "" && ifMatch != u.EffectivePrivateDataETag() {
+			return ErrPrivateDataConflict
+		}
+		u.WebauthnCredentials = append(u.WebauthnCredentials, newCred)
+		if len(req.PrivateData) > 0 {
+			// Checked inside the callback so it and the write see the same record.
+			if err := validatePrivateDataUser(s.logger, userID, req.PrivateData); err != nil {
+				return err
+			}
+			u.UpdatePrivateData(req.PrivateData)
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrPrivateDataConflict) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, ErrPrivateDataOwnership) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("failed to update user: %w", err)
+	}
+
+	s.logger.Info("Added WebAuthn credential to user", zap.String("user_id", userID.String()))
+
+	return &FinishAddCredentialResponse{
+		// Return base64url encoded ID to match the stored format
+		CredentialID:    newCred.ID,
+		PrivateDataETag: stored.EffectivePrivateDataETag(),
+	}, nil
+}
+
+type FinishAddPasskeyRequest struct {
+	ChallengeID string          `json:"challengeId"`
+	Credential  json.RawMessage `json:"credential"`
+	Nickname    string          `json:"nickname,omitempty"`
+}
+
+// Private data is not written: trust is held in the passkey chain, and the
+// client uploads the container separately.
+func (s *WebAuthnService) FinishAddPasskey(ctx context.Context, userID domain.UserID, tenantID domain.TenantID, req *FinishAddPasskeyRequest) (string, error) {
+	newCred, err := s.verifyNewCredential(ctx, userID, tenantID, req.ChallengeID, req.Credential, req.Nickname)
+	if err != nil {
+		return "", err
+	}
+
+	_, err = s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
+		u.WebauthnCredentials = append(u.WebauthnCredentials, newCred)
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return "", err
+		}
+		return "", fmt.Errorf("failed to update user: %w", err)
+	}
+
+	s.logger.Info("Added passkey to user", zap.String("user_id", userID.String()))
+	return newCred.ID, nil
+}
+
+// Shared by FinishAddCredential and FinishAddPasskey, so both apply the same
+// checks.
+func (s *WebAuthnService) verifyNewCredential(ctx context.Context, userID domain.UserID, tenantID domain.TenantID, challengeID string, credentialJSON json.RawMessage, nickname string) (domain.WebauthnCredential, error) {
 	// Get the user
 	user, err := s.store.Users().GetByID(ctx, userID)
 	if err != nil {
-		return nil, err
+		return domain.WebauthnCredential{}, err
 	}
 
 	// Atomically consume the challenge, constrained to this authenticated
@@ -1693,23 +1787,23 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 	// ever checked. ConsumeByIDForUser folds the ownership check into the
 	// atomic filter itself, so a mismatched caller gets ErrNotFound without
 	// ever touching the real owner's challenge.
-	challenge, err := s.store.Challenges().ConsumeByIDForUser(ctx, req.ChallengeID, userID.String())
+	challenge, err := s.store.Challenges().ConsumeByIDForUser(ctx, challengeID, userID.String())
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return nil, ErrChallengeNotFound
+			return domain.WebauthnCredential{}, ErrChallengeNotFound
 		}
-		return nil, fmt.Errorf("failed to consume challenge: %w", err)
+		return domain.WebauthnCredential{}, fmt.Errorf("failed to consume challenge: %w", err)
 	}
 
 	if challenge.IsExpired() {
-		return nil, ErrChallengeExpired
+		return domain.WebauthnCredential{}, ErrChallengeExpired
 	}
 
 	if challenge.Action != "add_credential" {
-		return nil, errors.New("invalid challenge action")
+		return domain.WebauthnCredential{}, errors.New("invalid challenge action")
 	}
 	if domain.TenantID(challenge.TenantID) != addCredentialTenant(tenantID) {
-		return nil, ErrTenantAccessDenied
+		return domain.WebauthnCredential{}, ErrTenantAccessDenied
 	}
 
 	waUser := &WebAuthnUser{user: user}
@@ -1730,18 +1824,18 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 
 	// Parse the credential creation response
 	parsedResponse, err := protocol.ParseCredentialCreationResponseBody(
-		newCredentialReader(req.Credential),
+		newCredentialReader(credentialJSON),
 	)
 	if err != nil {
 		s.logger.Error("Failed to parse credential response", zap.Error(err))
-		return nil, ErrVerificationFailed
+		return domain.WebauthnCredential{}, ErrVerificationFailed
 	}
 
 	// Verify the registration
 	credential, err := s.webauthn.CreateCredential(waUser, sessionData, parsedResponse)
 	if err != nil {
 		s.logger.Error("Failed to verify registration", zap.Error(err))
-		return nil, ErrVerificationFailed
+		return domain.WebauthnCredential{}, ErrVerificationFailed
 	}
 
 	// Validate AAGUID if validator is configured
@@ -1753,12 +1847,11 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 				zap.String("reason", result.Reason()),
 				zap.String("user_id", userID.String()),
 			)
-			return nil, ErrAAGUIDBlacklisted
+			return domain.WebauthnCredential{}, ErrAAGUIDBlacklisted
 		}
 	}
 
 	// Add the new credential
-	nickname := req.Nickname
 	if nickname == "" {
 		nickname = "Passkey"
 	}
@@ -1769,7 +1862,7 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 	}
 
 	now := time.Now()
-	newCred := domain.WebauthnCredential{
+	return domain.WebauthnCredential{
 		ID:              base64.RawURLEncoding.EncodeToString(credential.ID),
 		TenantID:        domain.TenantID(challenge.TenantID), // Store credential's tenant for isolation
 		CredentialID:    credential.ID,
@@ -1784,39 +1877,6 @@ func (s *WebAuthnService) FinishAddCredential(ctx context.Context, userID domain
 		},
 		Nickname:  &nickname,
 		CreatedAt: now,
-	}
-
-	// Atomically append the credential and (optionally) replace private data,
-	// checking the private data ETag against the current record.
-	stored, err := s.store.Users().Modify(ctx, userID, func(u *domain.User) error {
-		if len(req.PrivateData) > 0 && ifMatch != "" && ifMatch != u.EffectivePrivateDataETag() {
-			return ErrPrivateDataConflict
-		}
-		u.WebauthnCredentials = append(u.WebauthnCredentials, newCred)
-		if len(req.PrivateData) > 0 {
-			// The container legitimately carries the new credential, so it is
-			// judged against the list that includes it, inside the callback so
-			// the check and the write see the same record.
-			if err := validatePrivateDataOwnership(s.logger, userID, u.WebauthnCredentials, req.PrivateData); err != nil {
-				return err
-			}
-			u.UpdatePrivateData(req.PrivateData)
-		}
-		return nil
-	})
-	if err != nil {
-		if errors.Is(err, ErrPrivateDataConflict) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, ErrPrivateDataOwnership) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("failed to update user: %w", err)
-	}
-
-	s.logger.Info("Added WebAuthn credential to user", zap.String("user_id", userID.String()))
-
-	return &FinishAddCredentialResponse{
-		// Return base64url encoded ID to match the stored format
-		CredentialID:    base64.RawURLEncoding.EncodeToString(credential.ID),
-		PrivateDataETag: stored.EffectivePrivateDataETag(),
 	}, nil
 }
 
