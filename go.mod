@@ -9,7 +9,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/gematik/zero-lab/go/brainpool v1.6.0
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/gin-contrib/cors v1.7.11
+	github.com/gin-contrib/cors v1.7.12
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-webauthn/webauthn v0.18.2
@@ -20,12 +20,12 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/sirosfoundation/go-cryptoutil v0.14.0
-	github.com/sirosfoundation/go-cryptoutil/pkcs11pool v0.14.0
-	github.com/sirosfoundation/go-siros-set v0.1.0
+	github.com/sirosfoundation/go-cryptoutil v0.15.0
+	github.com/sirosfoundation/go-cryptoutil/pkcs11pool v0.15.0
+	github.com/sirosfoundation/go-siros-set v0.4.0
 	github.com/sirosfoundation/go-spocp v0.1.0
 	github.com/sirosfoundation/go-tokenauth v0.7.2
-	github.com/sirosfoundation/go-trust v0.34.2
+	github.com/sirosfoundation/go-trust v0.35.1
 	github.com/sirosfoundation/go-ts11client v0.0.0-20260820233304-8809951d6f67
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
@@ -79,7 +79,7 @@ require (
 	github.com/quic-go/quic-go v0.65.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/sirosfoundation/g119612 v0.8.9 // indirect
-	github.com/sirosfoundation/go-cryptoutil/ed448 v0.9.1 // indirect
+	github.com/sirosfoundation/go-cryptoutil/ed448 v0.14.0 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
